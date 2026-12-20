@@ -7,6 +7,7 @@ import {
   readLastQuestion,
   saveLastQuestion
 } from '/js/shared/storage.js';
+import { showToast, showDialog, confirmDialog } from '/js/shared/notify.js';
 import { fetchSubjects, fetchSubjectQuestions } from '/js/quiz/api.js';
 import {
   showView,
@@ -40,6 +41,8 @@ var els = {
   typeFilter: document.getElementById('type-filter'),
   categoryFilter: document.getElementById('category-filter'),
   statusFilter: document.getElementById('status-filter'),
+  openSummaryBtn: document.getElementById('open-summary-btn'),
+  openLecturesBtn: document.getElementById('open-lectures-btn'),
   jumpLastBtn: document.getElementById('jump-last-btn'),
   resetBtn: document.getElementById('reset-btn'),
   backBtn: document.getElementById('back-to-subjects'),
@@ -47,6 +50,70 @@ var els = {
   navQuiz: document.getElementById('nav-quiz'),
   questionsContainer: document.getElementById('questions-container')
 };
+
+function goToMaterial(subj, kind) {
+  if (!subj) return;
+  var available = kind === 'summary' ? subj.hasSummary : subj.hasLectures;
+  if (!available) {
+    showToast(
+      kind === 'summary'
+        ? 'جارٍ إضافة الملخص لمادة ' + subj.title + '.'
+        : 'جارٍ إضافة المحاضرات لمادة ' + subj.title + '.',
+      {
+        type: 'warning',
+        actionLabel: 'فتح القارئ',
+        onAction: function () {
+          window.location.href = '/summary?subject=' + encodeURIComponent(subj.id) + '&kind=' + kind;
+        }
+      }
+    );
+    return;
+  }
+  window.location.href = '/summary?subject=' + encodeURIComponent(subj.id) + '&kind=' + kind;
+}
+
+function showPendingSubjectDialog(subj) {
+  var actions = [];
+  if (subj.hasSummary) {
+    actions.push({
+      label: 'فتح الملخص',
+      value: 'summary',
+      variant: 'primary',
+      onClick: function () { goToMaterial(subj, 'summary'); }
+    });
+  }
+  if (subj.hasLectures) {
+    actions.push({
+      label: 'فتح المحاضرات',
+      value: 'lectures',
+      variant: subj.hasSummary ? 'ghost' : 'primary',
+      onClick: function () { goToMaterial(subj, 'lectures'); }
+    });
+  }
+  if (!subj.hasSummary && !subj.hasLectures) {
+    actions.push({
+      label: 'فتح القارئ المحلي',
+      value: 'reader',
+      variant: 'ghost',
+      onClick: function () {
+        window.location.href = '/summary?subject=' + encodeURIComponent(subj.id) + '&kind=summary';
+      }
+    });
+  }
+  actions.push({ label: 'حسناً', value: 'close', variant: actions.length > 1 ? 'ghost' : 'primary' });
+
+  var parts = ['جارٍ إضافة الأسئلة والماتيريال لمادة "' + subj.title + '".'];
+  if (subj.hasSummary || subj.hasLectures) {
+    parts.push('يمكنك تصفح الملفات المتاحة حالياً من الأزرار بالأسفل.');
+  }
+
+  showDialog({
+    badge: subj.code || 'قريباً',
+    title: 'جارٍ تجهيز المادة',
+    message: parts.join('\n'),
+    actions: actions
+  });
+}
 
 function applyFilters() {
   var type = els.typeFilter.value;
@@ -94,7 +161,22 @@ function handleAnswer(q, optIdx, buttons, expBox, card) {
   updateStats(els, state);
 }
 
-function openSubject(subjectId, pushUrl) {
+function openSubject(subjectOrId, pushUrl) {
+  var subjectId = typeof subjectOrId === 'string' ? subjectOrId : subjectOrId.id;
+  var meta = typeof subjectOrId === 'object'
+    ? subjectOrId
+    : state.subjects.filter(function (s) { return s.id === subjectId; })[0];
+
+  if (meta && meta.count === 0) {
+    showPendingSubjectDialog(meta);
+    if (!pushUrl && window.location.search) {
+      window.history.replaceState({}, '', '/');
+      renderSubjects(els, state.subjects, openSubject);
+      showView(els, 'subjects');
+    }
+    return;
+  }
+
   if (pushUrl) {
     window.history.pushState({ subject: subjectId }, '', '/?subject=' + encodeURIComponent(subjectId));
   }
@@ -104,8 +186,14 @@ function openSubject(subjectId, pushUrl) {
 
   fetchSubjectQuestions(subjectId)
     .then(function (data) {
+      if (!Array.isArray(data.questions) || !data.questions.length) {
+        goToSubjects(true);
+        showPendingSubjectDialog(data.subject);
+        return;
+      }
+
       state.currentSubject = data.subject;
-      state.allQuestions = Array.isArray(data.questions) ? data.questions : [];
+      state.allQuestions = data.questions;
       state.progress = readProgress(data.subject.id);
 
       els.activeCode.textContent = data.subject.code || data.subject.id.toUpperCase();
@@ -136,11 +224,20 @@ function goToSubjects(pushUrl) {
 
 function resetCurrentSubject() {
   if (!state.currentSubject) return;
-  if (!confirm('هل أنت متأكد من تصفير إجابات مادة "' + state.currentSubject.title + '" فقط؟')) return;
-
-  clearProgress(state.currentSubject.id);
-  state.progress = {};
-  applyFilters();
+  confirmDialog({
+    badge: 'تصفير المادة',
+    title: 'مسح إجابات ' + state.currentSubject.title + '؟',
+    message: 'سيتم حذف كل الإجابات المحفوظة لهذه المادة فقط ولا يمكن التراجع.',
+    confirmText: 'نعم، صفّر الإجابات',
+    cancelText: 'إلغاء',
+    danger: true
+  }).then(function (confirmed) {
+    if (!confirmed) return;
+    clearProgress(state.currentSubject.id);
+    state.progress = {};
+    applyFilters();
+    showToast('تم تصفير إجابات المادة بنجاح.', { type: 'success', duration: 2800 });
+  });
 }
 
 function jumpToLast() {
@@ -156,6 +253,8 @@ function jumpToLast() {
 els.typeFilter.addEventListener('change', applyFilters);
 els.categoryFilter.addEventListener('change', applyFilters);
 els.statusFilter.addEventListener('change', applyFilters);
+els.openSummaryBtn.addEventListener('click', function () { goToMaterial(state.currentSubject, 'summary'); });
+els.openLecturesBtn.addEventListener('click', function () { goToMaterial(state.currentSubject, 'lectures'); });
 els.resetBtn.addEventListener('click', resetCurrentSubject);
 els.jumpLastBtn.addEventListener('click', jumpToLast);
 els.backBtn.addEventListener('click', function () { goToSubjects(true); });

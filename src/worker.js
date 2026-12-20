@@ -1,9 +1,11 @@
 import html, { summaryHtml } from './html.js';
 import css from './style.js';
+import notifyCss from './notify-style.js';
 import summaryCss from './summary-style.js';
 
 import sharedUtilsJs from './client/shared/utils.js';
 import sharedStorageJs from './client/shared/storage.js';
+import sharedNotifyJs from './client/shared/notify.js';
 
 import quizParserJs from './client/quiz/parser.js';
 import quizApiJs from './client/quiz/api.js';
@@ -13,11 +15,14 @@ import quizMainJs from './client/quiz/main.js';
 import summaryDbJs from './client/summary/db.js';
 import summaryInkJs from './client/summary/ink-engine.js';
 import summaryPdfJs from './client/summary/pdf-viewer.js';
+import summaryWasmWorkerJs from './client/summary/wasm-pdf.worker.js';
 import summaryMainJs from './client/summary/main.js';
 import summaryToolbarJs from './client/summary/toolbar-manager.js';
 
 import communication from './questions/communication.js';
 import datastructures from './questions/datastructures.js';
+// لاحقاً عند إضافة أسئلة الكالكولاس:
+// import calculus from './questions/calculus.js';
 
 const SUBJECTS = [
   {
@@ -25,6 +30,8 @@ const SUBJECTS = [
     code: 'COMM',
     title: 'Communication & Presentation Skills',
     subtitle: 'مهارات التواصل والعرض التقديمي',
+    summaryUrl: '',  // رابط Google Drive للملخص
+    lecturesUrl: '', // رابط Google Drive للمحاضرات
     questions: Array.isArray(communication) ? communication : [],
   },
   {
@@ -32,29 +39,30 @@ const SUBJECTS = [
     code: 'CS 201',
     title: 'Data Structures & Algorithms',
     subtitle: 'هياكل البيانات والخوارزميات',
+    summaryUrl: '',  // رابط Google Drive للملخص
+    lecturesUrl: 'https://drive.google.com/file/d/1uRA3DM2FDG58KfIwbxvTAnXhBlUlcGFH/view?usp=drive_link', // رابط Google Drive للمحاضرات
     questions: Array.isArray(datastructures) ? datastructures : [],
   },
-];
-
-// لإضافة ملخص جديد: أضف عنصراً هنا وارفع ملف الـ PDF على R2 بنفس الاسم
-const SUMMARIES = [
   {
-    id: 'advanced-calculus',
+    id: 'calculus',
     code: 'MATH',
-    title: 'ملخص مادة Advanced Calculus',
-    subtitle: 'الملخص + السكاشن 1 إلى 11',
-    r2Key: 'advanced-calculus.pdf',
+    title: 'Advanced Calculus',
+    subtitle: 'التفاضل والتكامل المتقدم',
+    summaryUrl: 'https://drive.google.com/file/d/1_f7koQe4YNmDMK51HXgXcvv8r69lW75n/view?usp=drive_link',  // ضع رابط Google Drive لملف الملخص المجمّع هنا
+    lecturesUrl: 'https://drive.google.com/file/d/1ggB1fjXHqG4t5rnAnQYjjW2_w6Nbv6G6/view?usp=sharing', // ضع رابط Google Drive لملف المحاضرات هنا
+    questions: [],   // لاحقاً: Array.isArray(calculus) ? calculus : []
   },
 ];
 
 const SUBJECT_MAP = new Map(SUBJECTS.map((s) => [s.id, s]));
-const SUMMARY_MAP = new Map(SUMMARIES.map((s) => [s.id, s]));
 
 const ASSETS = {
   '/style.css': { body: css, type: 'text/css;charset=UTF-8' },
+  '/notify.css': { body: notifyCss, type: 'text/css;charset=UTF-8' },
   '/summary.css': { body: summaryCss, type: 'text/css;charset=UTF-8' },
   '/js/shared/utils.js': { body: sharedUtilsJs, type: 'text/javascript;charset=UTF-8' },
   '/js/shared/storage.js': { body: sharedStorageJs, type: 'text/javascript;charset=UTF-8' },
+  '/js/shared/notify.js': { body: sharedNotifyJs, type: 'text/javascript;charset=UTF-8' },
   '/js/quiz/parser.js': { body: quizParserJs, type: 'text/javascript;charset=UTF-8' },
   '/js/quiz/api.js': { body: quizApiJs, type: 'text/javascript;charset=UTF-8' },
   '/js/quiz/render.js': { body: quizRenderJs, type: 'text/javascript;charset=UTF-8' },
@@ -62,6 +70,7 @@ const ASSETS = {
   '/js/summary/db.js': { body: summaryDbJs, type: 'text/javascript;charset=UTF-8' },
   '/js/summary/ink-engine.js': { body: summaryInkJs, type: 'text/javascript;charset=UTF-8' },
   '/js/summary/pdf-viewer.js': { body: summaryPdfJs, type: 'text/javascript;charset=UTF-8' },
+  '/js/summary/wasm-pdf.worker.js': { body: summaryWasmWorkerJs, type: 'text/javascript;charset=UTF-8' },
   '/js/summary/main.js': { body: summaryMainJs, type: 'text/javascript;charset=UTF-8' },
   '/js/summary/toolbar-manager.js': { body: summaryToolbarJs, type: 'text/javascript;charset=UTF-8' },
 };
@@ -76,59 +85,177 @@ function jsonResponse(data, status = 200) {
   });
 }
 
-async function handlePdfRequest(request, env, summaryId) {
-  const entry = SUMMARY_MAP.get(summaryId);
-  if (!entry) return jsonResponse({ error: 'Summary not found' }, 404);
-  if (!env || !env.PDF_BUCKET) {
-    return jsonResponse({ error: 'R2 binding PDF_BUCKET is not configured' }, 503);
+function resolveMaterialSource(rawValue) {
+  const trimmed = String(rawValue || '').trim();
+  if (!trimmed) return null;
+
+  if (/^[a-zA-Z0-9_-]{20,}$/.test(trimmed)) {
+    return {
+      isDrive: true,
+      driveId: trimmed,
+      viewUrl: `https://drive.google.com/file/d/${trimmed}/view`,
+      downloadUrl: `https://drive.usercontent.google.com/download?id=${trimmed}&export=download&confirm=t`,
+    };
   }
 
-  if (request.method === 'HEAD') {
-    const head = await env.PDF_BUCKET.head(entry.r2Key);
-    if (!head) return jsonResponse({ error: 'PDF object not found in R2' }, 404);
-    const headers = new Headers();
-    head.writeHttpMetadata(headers);
-    headers.set('content-type', 'application/pdf');
-    headers.set('content-length', String(head.size));
-    headers.set('accept-ranges', 'bytes');
-    headers.set('etag', head.httpEtag);
-    return new Response(null, { status: 200, headers });
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { invalid: true, raw: trimmed };
   }
 
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { invalid: true, raw: trimmed };
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const isGoogleDrive =
+    host === 'drive.google.com' ||
+    host === 'docs.google.com' ||
+    host === 'drive.usercontent.google.com';
+
+  if (isGoogleDrive) {
+    const fileMatch = parsed.pathname.match(/\/(?:file\/)?d\/([a-zA-Z0-9_-]+)/);
+    const id = (fileMatch && fileMatch[1]) || parsed.searchParams.get('id');
+    if (id) {
+      return {
+        isDrive: true,
+        driveId: id,
+        viewUrl: `https://drive.google.com/file/d/${id}/view`,
+        downloadUrl: `https://drive.usercontent.google.com/download?id=${id}&export=download&confirm=t`,
+      };
+    }
+  }
+
+  return {
+    isDrive: false,
+    viewUrl: trimmed,
+    downloadUrl: trimmed,
+  };
+}
+
+function serializeSubject(s) {
+  const summarySrc = resolveMaterialSource(s.summaryUrl);
+  const lecturesSrc = resolveMaterialSource(s.lecturesUrl);
+  const hasSummary = Boolean(summarySrc && !summarySrc.invalid);
+  const hasLectures = Boolean(lecturesSrc && !lecturesSrc.invalid);
+
+  return {
+    id: s.id,
+    code: s.code,
+    title: s.title,
+    subtitle: s.subtitle,
+    count: s.questions.length,
+    hasSummary,
+    hasLectures,
+    summaryViewUrl: hasSummary ? summarySrc.viewUrl : null,
+    lecturesViewUrl: hasLectures ? lecturesSrc.viewUrl : null,
+  };
+}
+
+async function handlePdfProxy(request, subjectId, kind) {
+  const subject = SUBJECT_MAP.get(subjectId);
+  if (!subject) {
+    return jsonResponse({ error: 'SUBJECT_NOT_FOUND', message: 'المادة غير موجودة.' }, 404);
+  }
+  if (kind !== 'summary' && kind !== 'lectures') {
+    return jsonResponse({ error: 'INVALID_KIND', message: 'نوع الملف غير صالح.' }, 400);
+  }
+
+  const rawUrl = kind === 'summary' ? subject.summaryUrl : subject.lecturesUrl;
+  const source = resolveMaterialSource(rawUrl);
+  if (!source) {
+    return jsonResponse(
+      {
+        error: 'MATERIAL_MISSING',
+        message: kind === 'summary'
+          ? 'جارٍ إضافة الملخص لهذه المادة.'
+          : 'جارٍ إضافة المحاضرات لهذه المادة.',
+      },
+      404
+    );
+  }
+  if (source.invalid) {
+    return jsonResponse(
+      { error: 'INVALID_URL', message: 'رابط الملف المضاف في worker.js غير صالح.' },
+      400
+    );
+  }
+
+  const upstreamHeaders = new Headers();
+  upstreamHeaders.set('accept-encoding', 'identity');
   const rangeHeader = request.headers.get('range');
-  const object = rangeHeader
-    ? await env.PDF_BUCKET.get(entry.r2Key, { range: request.headers })
-    : await env.PDF_BUCKET.get(entry.r2Key);
+  if (rangeHeader) {
+    upstreamHeaders.set('range', rangeHeader);
+  }
 
-  if (!object) return jsonResponse({ error: 'PDF object not found in R2' }, 404);
+  let upstream;
+  try {
+    upstream = await fetch(source.downloadUrl, {
+      method: request.method === 'HEAD' ? 'HEAD' : 'GET',
+      headers: upstreamHeaders,
+      redirect: 'follow',
+    });
+  } catch {
+    return jsonResponse(
+      {
+        error: 'UPSTREAM_FETCH_FAILED',
+        message: 'تعذّر الاتصال برابط Google Drive حالياً.',
+        driveUrl: source.viewUrl,
+      },
+      502
+    );
+  }
+
+  const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+  if (ct.includes('text/html')) {
+    return jsonResponse(
+      {
+        error: 'DRIVE_HTML_RESPONSE',
+        message: 'Google Drive أرجع صفحة HTML بدل ملف PDF (تأكد أن المشاركة مضبوطة على Anyone with the link، أو أن حجم الملف لم يطلق صفحة التحذير).',
+        driveUrl: source.viewUrl,
+      },
+      502
+    );
+  }
+
+  if (!upstream.ok && upstream.status !== 206) {
+    return jsonResponse(
+      {
+        error: 'UPSTREAM_HTTP_ERROR',
+        message: `تعذّر جلب الملف من المصدر (HTTP ${upstream.status}).`,
+        driveUrl: source.viewUrl,
+      },
+      upstream.status === 404 ? 404 : 502
+    );
+  }
 
   const headers = new Headers();
-  object.writeHttpMetadata(headers);
   headers.set('content-type', 'application/pdf');
-  headers.set('accept-ranges', 'bytes');
-  headers.set('etag', object.httpEtag);
-  headers.set('cache-control', 'public, max-age=3600');
+  headers.set('content-disposition', 'inline');
+  headers.set('cache-control', 'public, max-age=300');
 
-  if (rangeHeader && object.range) {
-    let start = 0;
-    let end = object.size - 1;
-    if ('suffix' in object.range) {
-      start = Math.max(0, object.size - object.range.suffix);
-    } else {
-      start = object.range.offset || 0;
-      end = Math.min(object.size - 1, start + (object.range.length || object.size) - 1);
-    }
-    headers.set('content-range', `bytes ${start}-${end}/${object.size}`);
-    headers.set('content-length', String(end - start + 1));
-    return new Response(object.body, { status: 206, headers });
+  const acceptRanges = upstream.headers.get('accept-ranges');
+  if (acceptRanges) headers.set('accept-ranges', acceptRanges);
+
+  const contentRange = upstream.headers.get('content-range');
+  if (contentRange) headers.set('content-range', contentRange);
+
+  const hasEncoding = Boolean(upstream.headers.get('content-encoding'));
+  const contentLength = upstream.headers.get('content-length');
+  if (!hasEncoding && contentLength) {
+    headers.set('content-length', contentLength);
   }
 
-  headers.set('content-length', String(object.size));
-  return new Response(object.body, { status: 200, headers });
+  return new Response(request.method === 'HEAD' ? null : upstream.body, {
+    status: upstream.status,
+    headers,
+  });
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
 
@@ -147,14 +274,7 @@ export default {
     }
 
     if (path === '/api/subjects') {
-      const list = SUBJECTS.map(({ id, code, title, subtitle, questions }) => ({
-        id,
-        code,
-        title,
-        subtitle,
-        count: questions.length,
-      }));
-      return jsonResponse(list);
+      return jsonResponse(SUBJECTS.map(serializeSubject));
     }
 
     if (path.startsWith('/api/questions/')) {
@@ -162,33 +282,21 @@ export default {
       const subject = SUBJECT_MAP.get(subjectId);
       if (!subject) return jsonResponse({ error: 'Subject not found' }, 404);
       return jsonResponse({
-        subject: {
-          id: subject.id,
-          code: subject.code,
-          title: subject.title,
-          subtitle: subject.subtitle,
-          count: subject.questions.length,
-        },
+        subject: serializeSubject(subject),
         questions: subject.questions,
       });
     }
 
-    if (path === '/api/summaries') {
-      const hasR2 = Boolean(env && env.PDF_BUCKET);
-      const list = SUMMARIES.map(({ id, code, title, subtitle }) => ({
-        id,
-        code,
-        title,
-        subtitle,
-        hasRemote: hasR2,
-        pdfUrl: hasR2 ? `/api/pdf/${encodeURIComponent(id)}` : null,
-      }));
-      return jsonResponse(list);
-    }
-
     if (path.startsWith('/api/pdf/')) {
-      const summaryId = decodeURIComponent(path.slice('/api/pdf/'.length));
-      return handlePdfRequest(request, env, summaryId);
+      const parts = path.slice('/api/pdf/'.length).split('/');
+      if (parts.length !== 2) {
+        return jsonResponse({ error: 'Invalid PDF path' }, 400);
+      }
+      return handlePdfProxy(
+        request,
+        decodeURIComponent(parts[0]),
+        decodeURIComponent(parts[1])
+      );
     }
 
     if (path.startsWith('/api/')) {

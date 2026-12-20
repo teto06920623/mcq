@@ -22,38 +22,50 @@ export function renderSubjects(els, subjects, onOpenSubject) {
   els.subjectsGrid.innerHTML = '';
 
   subjects.forEach(function (subj) {
-    var prog = readProgress(subj.id);
+    var hasMcq = subj.count > 0;
+    var prog = hasMcq ? readProgress(subj.id) : {};
     var keys = Object.keys(prog);
     var answered = keys.length;
     var correct = 0;
     keys.forEach(function (k) {
       if (prog[k] && prog[k].isCorrect) correct++;
     });
-    var pct = subj.count > 0 ? Math.min(100, Math.round((answered / subj.count) * 100)) : 0;
+    var pct = hasMcq ? Math.min(100, Math.round((answered / subj.count) * 100)) : 0;
 
     var card = document.createElement('button');
     card.type = 'button';
-    card.className = 'subject-card';
+    card.className = 'subject-card' + (hasMcq ? '' : ' is-coming-soon');
     card.innerHTML =
       '<div class="subject-card-top">' +
         '<span class="code-pill">' + escapeHTML(subj.code || subj.id.toUpperCase()) + '</span>' +
-        '<span class="count-chip">' + subj.count + ' سؤال</span>' +
+        '<span class="count-chip">' + (hasMcq ? (subj.count + ' سؤال') : 'قريباً') + '</span>' +
       '</div>' +
       '<h2 class="subject-title" dir="auto">' + escapeHTML(subj.title) + '</h2>' +
       '<p class="subject-subtitle">' + escapeHTML(subj.subtitle || '') + '</p>' +
-      '<div class="subject-progress">' +
-        '<div class="subject-progress-meta">' +
-          '<span>تم حل ' + answered + ' من ' + subj.count + '</span>' +
-          '<span class="accent">' + (answered > 0 ? 'صحيح: ' + correct : 'جديد') + '</span>' +
-        '</div>' +
-        '<div class="progress-track compact">' +
-          '<div class="progress-fill" style="width:' + pct + '%;"></div>' +
-        '</div>' +
+      '<div class="subject-materials">' +
+        '<span class="mat-chip' + (hasMcq ? ' ready' : '') + '">MCQ</span>' +
+        '<span class="mat-chip' + (subj.hasSummary ? ' ready' : '') + '">ملخص</span>' +
+        '<span class="mat-chip' + (subj.hasLectures ? ' ready' : '') + '">محاضرات</span>' +
       '</div>' +
-      '<div class="subject-cta">' + (answered > 0 ? 'متابعة الحل ←' : 'ابدأ الحل ←') + '</div>';
+      (hasMcq
+        ? '<div class="subject-progress">' +
+            '<div class="subject-progress-meta">' +
+              '<span>تم حل ' + answered + ' من ' + subj.count + '</span>' +
+              '<span class="accent">' + (answered > 0 ? 'صحيح: ' + correct : 'جديد') + '</span>' +
+            '</div>' +
+            '<div class="progress-track compact">' +
+              '<div class="progress-fill" style="width:' + pct + '%;"></div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="subject-cta">' + (answered > 0 ? 'متابعة الحل ←' : 'ابدأ الحل ←') + '</div>'
+        : '<div class="subject-progress">' +
+            '<div class="empty-note">جارٍ إضافة بنك الأسئلة والماتيريال</div>' +
+          '</div>' +
+          '<div class="subject-cta">التفاصيل ←</div>'
+      );
 
     card.addEventListener('click', function () {
-      onOpenSubject(subj.id, true);
+      onOpenSubject(subj, true);
     });
 
     els.subjectsGrid.appendChild(card);

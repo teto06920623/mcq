@@ -8,6 +8,7 @@
     "start": "wrangler dev"
   },
   "devDependencies": {
+    "@embedpdf/pdfium": "2.15.1",
     "wrangler": "^4.176.0"
   }
 }

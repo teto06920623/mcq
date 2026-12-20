@@ -6,6 +6,7 @@ export default `
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>MCQ Hub | بنك الأسئلة</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/notify.css">
 </head>
 <body>
   <header class="topbar">
@@ -87,6 +88,8 @@ export default `
         </div>
 
         <div class="actions-group">
+          <button type="button" class="ghost-btn" id="open-summary-btn">الملخص</button>
+          <button type="button" class="ghost-btn" id="open-lectures-btn">المحاضرات</button>
           <button type="button" class="ghost-btn" id="jump-last-btn" hidden>آخر سؤال</button>
           <button type="button" class="danger-btn" id="reset-btn">تصفير المادة</button>
         </div>
@@ -107,8 +110,9 @@ export const summaryHtml = `
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>MCQ Hub | الملخصات</title>
+  <title>MCQ Hub | الملخصات والمحاضرات</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/notify.css">
   <link rel="stylesheet" href="/summary.css">
 </head>
 <body class="summary-body">
@@ -128,10 +132,17 @@ export const summaryHtml = `
   <div class="summary-shell">
     <div class="reader-toolbar" role="toolbar" aria-label="أدوات القارئ والرسم">
       <div class="tb-group">
-        <select id="summary-select" class="tb-select" title="اختر الملخص"></select>
+        <select id="summary-select" class="tb-select" title="اختر المادة"></select>
+        <div class="tb-group kind-group" role="group" aria-label="نوع الملف">
+          <button type="button" class="tb-btn kind-btn active" data-kind="summary">ملخص</button>
+          <button type="button" class="tb-btn kind-btn" data-kind="lectures">محاضرات</button>
+        </div>
         <button type="button" id="open-local-btn" class="tb-btn accent-outline" title="فتح ملف PDF من الجهاز">
           فتح PDF
         </button>
+        <a id="open-drive-link" class="tb-btn" target="_blank" rel="noopener noreferrer" hidden title="فتح الملف مباشرة على Google Drive">
+          Drive ↗
+        </a>
         <input type="file" id="pdf-file-input" accept="application/pdf" hidden>
       </div>
 
@@ -200,16 +211,18 @@ export const summaryHtml = `
     <div id="pdf-scroller" class="pdf-scroller" data-tool="pen">
       <div id="reader-empty" class="reader-empty">
         <span class="code-pill">PDF NOTES</span>
-        <h2 id="empty-title">افتح ملف الملخص للبدء</h2>
-        <p id="empty-desc">اختر ملف PDF من جهازك (مثل ملخص مادة Advanced Calculus.pdf). يتم حفظ الملف وملاحظاتك المرسومة داخل المتصفح محلياً بدون إعادة رفع.</p>
-        <button type="button" id="empty-open-btn" class="primary-btn">اختيار ملف PDF من الجهاز</button>
+        <h2 id="empty-title">جارٍ تجهيز الملف</h2>
+        <p id="empty-desc">اختر المادة ونوع الملف (ملخص أو محاضرات). يمكنك أيضاً فتح ملف PDF من جهازك وحفظه مع ملاحظاتك محلياً.</p>
+        <div class="empty-actions">
+          <button type="button" id="empty-open-btn" class="primary-btn">اختيار ملف PDF من الجهاز</button>
+          <a id="empty-drive-link" class="ghost-btn" target="_blank" rel="noopener noreferrer" hidden>فتح على Google Drive ↗</a>
+        </div>
       </div>
       <div id="pdf-pages" class="pdf-pages"></div>
     </div>
   </div>
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-	<script type="module" src="/js/summary/main.js"></script>
+  <script type="module" src="/js/summary/main.js"></script>
   <script type="module" src="/js/summary/toolbar-manager.js"></script>
 </body>
 </html>

@@ -512,4 +512,40 @@ export default `
   border: 2px solid #121215;
   pointer-events: none;
 }
+  .kind-group {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.kind-btn {
+  border: none;
+  background: transparent;
+  padding: 4px 9px;
+}
+
+.reader-toolbar a.tb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+.reader-toolbar.is-floating.is-vertical .kind-group {
+  width: 100%;
+}
+
+.reader-toolbar.is-floating.is-vertical a.tb-btn {
+  width: 100%;
+  padding: 5px 4px;
+  font-size: 0.73rem;
+}
 `;

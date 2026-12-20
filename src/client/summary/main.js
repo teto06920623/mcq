@@ -1,4 +1,5 @@
 export default String.raw`
+import { showToast, confirmDialog } from '/js/shared/notify.js';
 import {
   getAllDocStrokes,
   importDocStrokes,
@@ -12,8 +13,11 @@ import { createPdfViewer } from '/js/summary/pdf-viewer.js';
 
 var els = {
   summarySelect: document.getElementById('summary-select'),
+  kindBtns: Array.prototype.slice.call(document.querySelectorAll('.kind-btn')),
   openLocalBtn: document.getElementById('open-local-btn'),
+  openDriveLink: document.getElementById('open-drive-link'),
   emptyOpenBtn: document.getElementById('empty-open-btn'),
+  emptyDriveLink: document.getElementById('empty-drive-link'),
   fileInput: document.getElementById('pdf-file-input'),
   toolBtns: Array.prototype.slice.call(document.querySelectorAll('.tool-btn')),
   swatches: Array.prototype.slice.call(document.querySelectorAll('.swatch')),
@@ -42,14 +46,126 @@ var els = {
   emptyDesc: document.getElementById('empty-desc')
 };
 
+var subjects = [];
+var currentSubject = null;
+var currentKind = 'summary';
 var currentDocId = null;
-var summaries = [];
+var loadToken = 0;
 var palmReject = true;
 var metaTimer = null;
 
 function setStatus(text, kind) {
   els.saveStatus.textContent = text;
   els.saveStatus.className = 'tb-status' + (kind ? ' ' + kind : '');
+}
+
+function kindLabel(kind) {
+  return kind === 'lectures' ? 'المحاضرات' : 'الملخص';
+}
+
+function makeDocId(subjectId, kind) {
+  return subjectId + '__' + kind;
+}
+
+function getDriveViewUrl(subject, kind) {
+  if (!subject) return null;
+  return kind === 'lectures' ? subject.lecturesViewUrl : subject.summaryViewUrl;
+}
+
+function hasRemoteMaterial(subject, kind) {
+  if (!subject) return false;
+  return kind === 'lectures' ? Boolean(subject.hasLectures) : Boolean(subject.hasSummary);
+}
+
+function setDriveLinks(url) {
+  if (url) {
+    els.openDriveLink.href = url;
+    els.openDriveLink.hidden = false;
+    els.emptyDriveLink.href = url;
+    els.emptyDriveLink.hidden = false;
+  } else {
+    els.openDriveLink.hidden = true;
+    els.openDriveLink.removeAttribute('href');
+    els.emptyDriveLink.hidden = true;
+    els.emptyDriveLink.removeAttribute('href');
+  }
+}
+
+function updateKindButtons() {
+  els.kindBtns.forEach(function (btn) {
+    btn.classList.toggle('active', btn.dataset.kind === currentKind);
+  });
+}
+
+function syncUrl() {
+  if (!currentSubject) return;
+  var q = '?subject=' + encodeURIComponent(currentSubject.id) + '&kind=' + encodeURIComponent(currentKind);
+  window.history.replaceState({}, '', '/summary' + q);
+}
+
+function hasPdfMagic(bytes) {
+  if (!bytes || bytes.length < 4) return false;
+  for (var i = 0; i <= bytes.length - 4; i++) {
+    if (bytes[i] === 0x25 && bytes[i + 1] === 0x50 && bytes[i + 2] === 0x44 && bytes[i + 3] === 0x46) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function probePdfEndpoint(proxyUrl) {
+  var controller = new AbortController();
+  var abortedByUs = false;
+
+  return fetch(proxyUrl, {
+    method: 'GET',
+    headers: { Range: 'bytes=0-1023' },
+    signal: controller.signal
+  }).then(function (res) {
+    var ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (!res.ok) {
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        return {
+          ok: false,
+          code: body.error || 'HTTP_ERROR',
+          message: body.message || ('تعذّر جلب الملف (HTTP ' + res.status + ').'),
+          driveUrl: body.driveUrl || null
+        };
+      });
+    }
+    if (ct.indexOf('text/html') !== -1) {
+      abortedByUs = true;
+      controller.abort();
+      return {
+        ok: false,
+        code: 'DRIVE_HTML_RESPONSE',
+        message: 'Google Drive أرجع صفحة HTML بدلاً من ملف PDF.'
+      };
+    }
+    if (!res.body || !res.body.getReader) {
+      return { ok: true };
+    }
+    var reader = res.body.getReader();
+    return reader.read().then(function (chunk) {
+      var valid = hasPdfMagic(chunk && chunk.value) || ct.indexOf('application/pdf') !== -1;
+      abortedByUs = true;
+      try { reader.cancel(); } catch (e) {}
+      try { controller.abort(); } catch (e) {}
+      if (valid) return { ok: true };
+      return {
+        ok: false,
+        code: 'INVALID_PDF',
+        message: 'الرابط لم يرجع ملف PDF صالحاً.'
+      };
+    });
+  }).catch(function (err) {
+    if (abortedByUs) return { ok: true };
+    return {
+      ok: false,
+      code: 'NETWORK_ERROR',
+      message: err && err.message ? err.message : 'تعذّر الاتصال برابط الملف.'
+    };
+  });
 }
 
 var inkEngine = createInkEngine({
@@ -74,7 +190,9 @@ var viewer = createPdfViewer({
     setStatus('جاهز', '');
 
     if (currentDocId) {
-      getMeta(currentDocId).then(function (m) {
+      var docIdAtLoad = currentDocId;
+      getMeta(docIdAtLoad).then(function (m) {
+        if (currentDocId !== docIdAtLoad) return;
         if (m && m.lastPage && m.lastPage > 1 && m.lastPage <= info.numPages) {
           viewer.goToPage(m.lastPage);
         }
@@ -86,18 +204,29 @@ var viewer = createPdfViewer({
     els.pageCount.textContent = String(total);
     if (!currentDocId) return;
     if (metaTimer) clearTimeout(metaTimer);
+    var docIdAtScroll = currentDocId;
     metaTimer = setTimeout(function () {
-      saveMeta(currentDocId, { lastPage: page, updatedAt: Date.now() }).catch(function () {});
+      saveMeta(docIdAtScroll, { lastPage: page, updatedAt: Date.now() }).catch(function () {});
     }, 300);
   },
   onError: function (err) {
     console.error(err);
     els.emptyCard.style.display = 'block';
-    els.emptyTitle.textContent = 'تعذّر فتح ملف الـ PDF';
-    els.emptyDesc.textContent = err && err.message ? err.message : 'تحقق من الملف أو اختر ملف PDF من جهازك.';
+    els.emptyTitle.textContent = 'تعذّر عرض ملف الـ PDF';
+    els.emptyDesc.textContent = (err && err.message) ? err.message : 'تحقق من صلاحيات رابط Google Drive أو اختر الملف من جهازك.';
     setStatus('تعذّر التحميل', 'error');
+    showToast('تعذّر بث الملف داخل القارئ؛ يمكنك فتحه على Drive أو اختياره من جهازك.', { type: 'error', duration: 5000 });
   }
 });
+
+function showEmptyState(title, desc) {
+  viewer.destroy();
+  els.pageCount.textContent = '0';
+  els.pageInput.value = '1';
+  els.emptyCard.style.display = 'block';
+  els.emptyTitle.textContent = title;
+  els.emptyDesc.textContent = desc;
+}
 
 function selectTool(tool) {
   inkEngine.setTool(tool);
@@ -118,33 +247,76 @@ function updateZoomLabel(scale) {
   els.zoomVal.textContent = Math.round(scale * 100) + '%';
 }
 
-function openSummaryEntry(entry) {
-  if (!entry) return;
-  currentDocId = entry.id;
-  inkEngine.setDoc(entry.id);
+function openMaterial(subject, kind, notifyIfMissing) {
+  if (!subject) return;
+  currentSubject = subject;
+  currentKind = kind === 'lectures' ? 'lectures' : 'summary';
+  currentDocId = makeDocId(subject.id, currentKind);
+  inkEngine.setDoc(currentDocId);
+  els.summarySelect.value = subject.id;
+  updateKindButtons();
+  syncUrl();
+
+  var myToken = ++loadToken;
+  var driveViewUrl = getDriveViewUrl(subject, currentKind);
+  setDriveLinks(driveViewUrl);
+
+  var label = kindLabel(currentKind);
   setStatus('جارٍ التحميل...', 'saving');
 
-  if (entry.hasRemote && entry.pdfUrl) {
-    viewer.loadFromUrl(entry.pdfUrl);
+  if (hasRemoteMaterial(subject, currentKind)) {
+    var proxyUrl = '/api/pdf/' + encodeURIComponent(subject.id) + '/' + encodeURIComponent(currentKind);
+    probePdfEndpoint(proxyUrl).then(function (probe) {
+      if (myToken !== loadToken) return;
+      if (probe.ok) {
+        viewer.loadFromUrl(proxyUrl);
+        return;
+      }
+
+      var openUrl = probe.driveUrl || driveViewUrl;
+      getLocalFile(currentDocId).then(function (saved) {
+        if (myToken !== loadToken) return;
+        if (saved && saved.blob) {
+          setStatus('تم الفتح من ذاكرة المتصفح', '');
+          viewer.loadFromBlob(saved.blob);
+          showToast('تعذّر بث ملف Drive مباشرة، تم فتح النسخة المحفوظة على جهازك.', {
+            type: 'warning',
+            duration: 5000
+          });
+        } else {
+          showEmptyState(subject.title + ' — ' + label, probe.message);
+          setStatus('تعذّر البث من Drive', 'error');
+          showToast(probe.message, {
+            type: 'warning',
+            duration: 6000,
+            actionLabel: openUrl ? 'فتح على Drive' : null,
+            onAction: openUrl ? function () { window.open(openUrl, '_blank', 'noopener'); } : null
+          });
+        }
+      });
+    });
     return;
   }
 
-  getLocalFile(entry.id).then(function (saved) {
+  getLocalFile(currentDocId).then(function (saved) {
+    if (myToken !== loadToken) return;
     if (saved && saved.blob) {
       setStatus('تم الفتح من ذاكرة المتصفح', '');
       viewer.loadFromBlob(saved.blob);
     } else {
-      viewer.destroy();
-      els.pageCount.textContent = '0';
-      els.pageInput.value = '1';
-      els.emptyCard.style.display = 'block';
-      els.emptyTitle.textContent = entry.title;
-      els.emptyDesc.textContent = 'اختر ملف PDF من جهازك لهذا الملخص. سيتم تخزينه محلياً في المتصفح مع كل ملاحظاتك المرسومة.';
-      setStatus('في انتظار ملف PDF', '');
+      showEmptyState(
+        subject.title + ' — ' + label,
+        'جارٍ إضافة رابط ' + label + ' لهذه المادة. يمكنك مؤقتاً اختيار ملف PDF من جهازك وحفظه مع رسوماتك محلياً.'
+      );
+      setStatus('قيد الإضافة', '');
+      if (notifyIfMissing) {
+        showToast('جارٍ إضافة ' + label + ' لمادة ' + subject.title + '.', { type: 'info' });
+      }
     }
   }).catch(function () {
-    els.emptyCard.style.display = 'block';
-    setStatus('في انتظار ملف PDF', '');
+    if (myToken !== loadToken) return;
+    showEmptyState(subject.title + ' — ' + label, 'جارٍ إضافة ' + label + ' لهذه المادة.');
+    setStatus('قيد الإضافة', '');
   });
 }
 
@@ -160,10 +332,12 @@ function handleLocalFile(file) {
   saveLocalFile(currentDocId, file)
     .then(function () {
       setStatus('تم حفظ الملف محلياً', '');
+      showToast('تم حفظ الملف محلياً في المتصفح مع رسوماتك.', { type: 'success', duration: 3000 });
     })
     .catch(function (err) {
       console.warn('Could not persist PDF blob:', err);
-      setStatus('مفتوح للجلسة فقط (مساحة المتصفح لا تكفي)', 'error');
+      setStatus('مفتوح للجلسة فقط', 'error');
+      showToast('الملف مفتوح للجلسة فقط لأن مساحة المتصفح لا تكفي لحفظه.', { type: 'warning', duration: 5000 });
     });
 }
 
@@ -194,8 +368,17 @@ els.redoBtn.addEventListener('click', function () { inkEngine.redo(); });
 els.clearPageBtn.addEventListener('click', function () {
   var p = viewer.getActivePage();
   if (!viewer.getNumPages()) return;
-  if (!confirm('هل تريد مسح كل الرسوم في الصفحة ' + p + '؟')) return;
-  inkEngine.clearPage(p);
+  confirmDialog({
+    badge: 'مسح الصفحة',
+    title: 'مسح كل الرسوم في الصفحة ' + p + '؟',
+    message: 'يمكنك التراجع بعد المسح بزر Undo ما لم تُغلق الصفحة.',
+    confirmText: 'مسح',
+    cancelText: 'إلغاء',
+    danger: true
+  }).then(function (ok) {
+    if (!ok) return;
+    inkEngine.clearPage(p);
+  });
 });
 
 els.openLocalBtn.addEventListener('click', function () { els.fileInput.click(); });
@@ -230,8 +413,17 @@ els.fitWidthBtn.addEventListener('click', function () {
 
 els.summarySelect.addEventListener('change', function () {
   var id = els.summarySelect.value;
-  var found = summaries.filter(function (s) { return s.id === id; })[0];
-  openSummaryEntry(found);
+  var found = subjects.filter(function (s) { return s.id === id; })[0];
+  openMaterial(found, currentKind, true);
+});
+
+els.kindBtns.forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    if (!currentSubject) return;
+    var nextKind = btn.dataset.kind;
+    if (nextKind === currentKind) return;
+    openMaterial(currentSubject, nextKind, true);
+  });
 });
 
 els.exportBtn.addEventListener('click', function () {
@@ -250,6 +442,7 @@ els.exportBtn.addEventListener('click', function () {
     a.download = currentDocId + '-notes.json';
     a.click();
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    showToast('تم تصدير الملاحظات بنجاح.', { type: 'success', duration: 2800 });
   });
 });
 
@@ -266,9 +459,10 @@ els.importInput.addEventListener('change', function () {
       importDocStrokes(currentDocId, data.pages).then(function () {
         inkEngine.refreshAllPages();
         setStatus('تم استيراد الملاحظات', '');
+        showToast('تم استيراد الملاحظات بنجاح.', { type: 'success', duration: 3000 });
       });
     } catch (e) {
-      alert('تعذّر قراءة ملف الملاحظات JSON.');
+      showToast('تعذّر قراءة ملف الملاحظات JSON.', { type: 'error' });
     }
   };
   reader.readAsText(file);
@@ -307,26 +501,36 @@ window.addEventListener('keyup', function (e) {
   }
 });
 
-fetch('/api/summaries')
+fetch('/api/subjects')
   .then(function (res) {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     return res.json();
   })
   .then(function (list) {
-    summaries = Array.isArray(list) ? list : [];
+    subjects = Array.isArray(list) ? list : [];
     els.summarySelect.innerHTML = '';
-    summaries.forEach(function (s) {
+    subjects.forEach(function (s) {
       var opt = document.createElement('option');
       opt.value = s.id;
       opt.textContent = s.title;
       els.summarySelect.appendChild(opt);
     });
-    if (summaries.length) {
-      openSummaryEntry(summaries[0]);
+
+    var params = new URLSearchParams(window.location.search);
+    var reqSubj = params.get('subject');
+    var reqKind = params.get('kind') === 'lectures' ? 'lectures' : 'summary';
+
+    var chosen = reqSubj
+      ? subjects.filter(function (s) { return s.id === reqSubj; })[0]
+      : (subjects.filter(function (s) { return s.hasSummary || s.hasLectures; })[0] || subjects[0]);
+
+    if (chosen) {
+      openMaterial(chosen, reqKind, false);
     }
   })
   .catch(function (err) {
-    console.error('Failed loading summaries list:', err);
-    setStatus('تعذّر تحميل قائمة الملخصات', 'error');
+    console.error('Failed loading subjects:', err);
+    setStatus('تعذّر تحميل المواد', 'error');
+    showToast('تعذّر تحميل قائمة المواد من الـ Worker.', { type: 'error' });
   });
 `;

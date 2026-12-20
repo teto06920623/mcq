@@ -1,5 +1,5 @@
 export default String.raw`
-var PDF_WORKER_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+var WASM_WORKER_URL = '/js/summary/wasm-pdf.worker.js';
 var MAX_RENDERED_PAGES = 10;
 
 export function createPdfViewer(opts) {
@@ -10,42 +10,65 @@ export function createPdfViewer(opts) {
   var onPageChange = opts.onPageChange || function () {};
   var onError = opts.onError || function () {};
 
-  var pdfDoc = null;
-  var currentObjectUrl = null;
+  var worker = null;
+  var reqSeq = 0;
+  var pending = new Map();
+  var docGeneration = 0;
+  var renderSeq = new Map();
+
+  var numPages = 0;
   var basePageSize = { width: 612, height: 792 };
   var scale = 1;
   var slots = [];
   var observer = null;
   var visibleSet = new Set();
   var renderedLru = [];
-  var renderTasks = new Map();
   var pageDims = new Map();
   var scrollRaf = false;
   var activePage = 1;
 
-  function ensurePdfJs() {
-    if (!window.pdfjsLib) {
-      throw new Error('مكتبة PDF.js لم يتم تحميلها (تحقق من الاتصال بالإنترنت).');
-    }
-    window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDF_WORKER_URL;
+  function ensureWorker() {
+    if (worker) return worker;
+    worker = new Worker(WASM_WORKER_URL, { type: 'module' });
+    worker.onmessage = function (e) {
+      var data = e.data || {};
+      var entry = pending.get(data.id);
+      if (!entry) {
+        if (data.bitmap && typeof data.bitmap.close === 'function') data.bitmap.close();
+        return;
+      }
+      pending.delete(data.id);
+      if (data.ok) entry.resolve(data);
+      else entry.reject(new Error(data.error || 'WASM PDF error'));
+    };
+    worker.onerror = function (err) {
+      console.error('WASM worker error:', err);
+      var msg = (err && err.message) || 'فشل تحميل أو تشغيل wasm-pdf.worker.js (راجع Console/Network).';
+      pending.forEach(function (entry) {
+        entry.reject(new Error(msg));
+      });
+      pending.clear();
+    };
+    return worker;
   }
 
-  function revokeObjectUrl() {
-    if (currentObjectUrl) {
-      URL.revokeObjectURL(currentObjectUrl);
-      currentObjectUrl = null;
-    }
+  function callWorker(payload, transfer) {
+    var w = ensureWorker();
+    var id = ++reqSeq;
+    return new Promise(function (resolve, reject) {
+      pending.set(id, { resolve: resolve, reject: reject });
+      payload.id = id;
+      w.postMessage(payload, transfer || []);
+    });
   }
 
   function destroyCurrent() {
+    docGeneration++;
     if (observer) {
       observer.disconnect();
       observer = null;
     }
-    renderTasks.forEach(function (task) {
-      try { task.cancel(); } catch (e) {}
-    });
-    renderTasks.clear();
+    renderSeq.clear();
     renderedLru.forEach(function (pageNum) {
       evictPage(pageNum);
     });
@@ -53,12 +76,11 @@ export function createPdfViewer(opts) {
     visibleSet.clear();
     slots.length = 0;
     pageDims.clear();
+    numPages = 0;
     pagesEl.innerHTML = '';
-    if (pdfDoc) {
-      try { pdfDoc.destroy(); } catch (e) {}
-      pdfDoc = null;
+    if (worker) {
+      callWorker({ type: 'close' }).catch(function () {});
     }
-    revokeObjectUrl();
   }
 
   function getSlotSize(pageNum) {
@@ -71,8 +93,7 @@ export function createPdfViewer(opts) {
 
   function updateAllSlotSizes() {
     for (var i = 0; i < slots.length; i++) {
-      var p = i + 1;
-      var sz = getSlotSize(p);
+      var sz = getSlotSize(i + 1);
       slots[i].style.width = sz.width + 'px';
       slots[i].style.height = sz.height + 'px';
     }
@@ -98,10 +119,7 @@ export function createPdfViewer(opts) {
 
   function evictPage(pageNum) {
     var slot = slots[pageNum - 1];
-    if (renderTasks.has(pageNum)) {
-      try { renderTasks.get(pageNum).cancel(); } catch (e) {}
-      renderTasks.delete(pageNum);
-    }
+    renderSeq.delete(pageNum);
     inkEngine.unmountPage(pageNum);
     if (slot) {
       var pdfCanvas = slot.querySelector('.pdf-layer');
@@ -114,27 +132,38 @@ export function createPdfViewer(opts) {
   }
 
   function renderPage(pageNum) {
-    if (!pdfDoc) return;
+    if (!numPages) return;
     var slot = slots[pageNum - 1];
     if (!slot) return;
 
-    if (renderTasks.has(pageNum)) {
-      try { renderTasks.get(pageNum).cancel(); } catch (e) {}
-      renderTasks.delete(pageNum);
-    }
+    var myGen = docGeneration;
+    var mySeq = (renderSeq.get(pageNum) || 0) + 1;
+    renderSeq.set(pageNum, mySeq);
 
-    var docRef = pdfDoc;
-    pdfDoc.getPage(pageNum).then(function (page) {
-      if (pdfDoc !== docRef) return;
-      var unscaled = page.getViewport({ scale: 1 });
-      pageDims.set(pageNum, { width: unscaled.width, height: unscaled.height });
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var sz = getSlotSize(pageNum);
 
-      var sz = getSlotSize(pageNum);
-      slot.style.width = sz.width + 'px';
-      slot.style.height = sz.height + 'px';
+    inkEngine.mountPage(pageNum, slot, sz.width, sz.height);
+    touchLru(pageNum);
 
-      var dpr = Math.min(window.devicePixelRatio || 1, 2);
-      var viewport = page.getViewport({ scale: scale * dpr });
+    callWorker({
+      type: 'render',
+      pageNum: pageNum,
+      scale: scale,
+      dpr: dpr
+    }).then(function (res) {
+      if (myGen !== docGeneration || renderSeq.get(pageNum) !== mySeq) {
+        if (res.bitmap && typeof res.bitmap.close === 'function') res.bitmap.close();
+        return;
+      }
+
+      if (res.size && res.size.width > 0 && res.size.height > 0) {
+        pageDims.set(pageNum, res.size);
+        sz = getSlotSize(pageNum);
+        slot.style.width = sz.width + 'px';
+        slot.style.height = sz.height + 'px';
+        inkEngine.mountPage(pageNum, slot, sz.width, sz.height);
+      }
 
       var pdfCanvas = slot.querySelector('.pdf-layer');
       if (!pdfCanvas) {
@@ -142,24 +171,25 @@ export function createPdfViewer(opts) {
         pdfCanvas.className = 'pdf-layer';
         slot.insertBefore(pdfCanvas, slot.firstChild);
       }
-      pdfCanvas.width = Math.max(1, Math.round(viewport.width));
-      pdfCanvas.height = Math.max(1, Math.round(viewport.height));
+      pdfCanvas.style.width = '100%';
+      pdfCanvas.style.height = '100%';
 
-      var ctx = pdfCanvas.getContext('2d', { alpha: false });
-      var task = page.render({ canvasContext: ctx, viewport: viewport });
-      renderTasks.set(pageNum, task);
-
-      inkEngine.mountPage(pageNum, slot, sz.width, sz.height);
-      touchLru(pageNum);
-
-      return task.promise.then(function () {
-        if (renderTasks.get(pageNum) === task) {
-          renderTasks.delete(pageNum);
-        }
-      }).catch(function (err) {
-        if (err && err.name === 'RenderingCancelledException') return;
-        console.error('PDF render error on page ' + pageNum, err);
-      });
+      if (res.bitmap) {
+        pdfCanvas.width = res.bitmap.width;
+        pdfCanvas.height = res.bitmap.height;
+        var ctx = pdfCanvas.getContext('2d', { alpha: false });
+        ctx.drawImage(res.bitmap, 0, 0);
+        res.bitmap.close();
+      } else if (res.rgba) {
+        pdfCanvas.width = res.width;
+        pdfCanvas.height = res.height;
+        var ctx2 = pdfCanvas.getContext('2d', { alpha: false });
+        var img = new ImageData(new Uint8ClampedArray(res.rgba), res.width, res.height);
+        ctx2.putImageData(img, 0, 0);
+      }
+    }).catch(function (err) {
+      if (myGen !== docGeneration) return;
+      console.error('PDFium render error on page ' + pageNum, err);
     });
   }
 
@@ -223,76 +253,65 @@ export function createPdfViewer(opts) {
     return Math.max(0.4, Math.min(2.2, Math.round(fit * 100) / 100));
   }
 
-  function initDocument(task) {
-    return task.promise.then(function (doc) {
-      pdfDoc = doc;
-      return doc.getPage(1).then(function (firstPage) {
-        var vp = firstPage.getViewport({ scale: 1 });
-        basePageSize = { width: vp.width, height: vp.height };
-        pageDims.set(1, basePageSize);
-        scale = computeFitWidthScale();
+  function buildSlots(info, myGen) {
+    if (myGen !== docGeneration) return;
+    numPages = info.numPages;
+    basePageSize = info.firstSize || { width: 612, height: 792 };
+    pageDims.set(1, basePageSize);
+    scale = computeFitWidthScale();
 
-        var frag = document.createDocumentFragment();
-        for (var p = 1; p <= doc.numPages; p++) {
-          var slot = document.createElement('div');
-          slot.className = 'pdf-page-slot';
-          slot.dataset.page = String(p);
-          var sz = getSlotSize(p);
-          slot.style.width = sz.width + 'px';
-          slot.style.height = sz.height + 'px';
+    var frag = document.createDocumentFragment();
+    for (var p = 1; p <= numPages; p++) {
+      var slot = document.createElement('div');
+      slot.className = 'pdf-page-slot';
+      slot.dataset.page = String(p);
+      var sz = getSlotSize(p);
+      slot.style.width = sz.width + 'px';
+      slot.style.height = sz.height + 'px';
 
-          var badge = document.createElement('span');
-          badge.className = 'pdf-page-badge';
-          badge.textContent = String(p);
-          slot.appendChild(badge);
+      var badge = document.createElement('span');
+      badge.className = 'pdf-page-badge';
+      badge.textContent = String(p);
+      slot.appendChild(badge);
 
-          slots.push(slot);
-          frag.appendChild(slot);
-        }
-        pagesEl.appendChild(frag);
-        activePage = 1;
-        setupObserver();
-        onReady({ numPages: doc.numPages, scale: scale });
-      });
-    });
+      slots.push(slot);
+      frag.appendChild(slot);
+    }
+    pagesEl.appendChild(frag);
+    activePage = 1;
+    setupObserver();
+    onReady({ numPages: numPages, scale: scale });
   }
 
   function loadFromUrl(url) {
-    try {
-      ensurePdfJs();
-    } catch (err) {
-      onError(err);
-      return Promise.resolve();
-    }
     destroyCurrent();
-    var task = window.pdfjsLib.getDocument({
-      url: url,
-      rangeChunkSize: 1048576,
-      disableAutoFetch: true,
-      disableStream: false
-    });
-    return initDocument(task).catch(function (err) {
-      onError(err);
-    });
+    var myGen = docGeneration;
+    var absUrl = new URL(url, window.location.href).href;
+    return callWorker({ type: 'load', url: absUrl })
+      .then(function (info) { buildSlots(info, myGen); })
+      .catch(function (err) {
+        if (myGen === docGeneration) onError(err);
+      });
   }
 
   function loadFromBlob(blob) {
-    try {
-      ensurePdfJs();
-    } catch (err) {
-      onError(err);
-      return Promise.resolve();
-    }
     destroyCurrent();
-    currentObjectUrl = URL.createObjectURL(blob);
-    var task = window.pdfjsLib.getDocument({ url: currentObjectUrl });
-    return initDocument(task).catch(function (err) {
-      onError(err);
-    });
+    var myGen = docGeneration;
+    return blob.arrayBuffer()
+      .then(function (buf) {
+        if (myGen !== docGeneration) return null;
+        return callWorker({ type: 'load', buffer: buf }, [buf]);
+      })
+      .then(function (info) {
+        if (info) buildSlots(info, myGen);
+      })
+      .catch(function (err) {
+        if (myGen === docGeneration) onError(err);
+      });
   }
 
   function setScale(nextScale) {
-    if (!pdfDoc) return scale;
+    if (!numPages) return scale;
     var clamped = Math.max(0.4, Math.min(3.5, Math.round(nextScale * 100) / 100));
     if (clamped === scale) return scale;
     var anchorPage = activePage;
