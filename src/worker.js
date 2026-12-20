@@ -1,11 +1,14 @@
 import html, { summaryHtml } from './html.js';
 import css from './style.js';
 import notifyCss from './notify-style.js';
+import loaderCss from './loader-style.js';
 import summaryCss from './summary-style.js';
+import summaryHubCss from './summary-hub-style.js';
 
 import sharedUtilsJs from './client/shared/utils.js';
 import sharedStorageJs from './client/shared/storage.js';
 import sharedNotifyJs from './client/shared/notify.js';
+import sharedLoaderJs from './client/shared/loader.js';
 
 import quizParserJs from './client/quiz/parser.js';
 import quizApiJs from './client/quiz/api.js';
@@ -21,18 +24,39 @@ import summaryToolbarJs from './client/summary/toolbar-manager.js';
 
 import communication from './questions/communication.js';
 import datastructures from './questions/datastructures.js';
-// لاحقاً عند إضافة أسئلة الكالكولاس:
-// import calculus from './questions/calculus.js';
+// الملفات التالية حجمها 0 بايت حالياً؛ فعّل الاستيراد بعد وضع export default [...]; داخل كل ملف
+// import logicdesign from './questions/logicdesign.js';
+// import operatingsystems from './questions/operatingsystems.js';
+// import probabilityandstatistics from './questions/probabilityandstatistics.js';
+// import advancedcalculus from './questions/advancedcalculus.js';
 
 const SUBJECTS = [
   {
-    id: 'communication',
-    code: 'COMM',
-    title: 'Communication & Presentation Skills',
-    subtitle: 'مهارات التواصل والعرض التقديمي',
+    id: 'probabilityandstatistics',
+    code: 'STAT',
+    title: 'Probability and Statistics',
+    subtitle: 'الاحتمالات والإحصاء',
     summaryUrl: '',  // رابط Google Drive للملخص
     lecturesUrl: '', // رابط Google Drive للمحاضرات
-    questions: Array.isArray(communication) ? communication : [],
+    questions: [],   // لاحقاً: Array.isArray(probabilityandstatistics) ? probabilityandstatistics : []
+  },
+  {
+    id: 'os',
+    code: 'OS',
+    title: 'Operating Systems',
+    subtitle: 'أنظمة التشغيل',
+    summaryUrl: '',  // رابط Google Drive للملخص
+    lecturesUrl: '', // رابط Google Drive للمحاضرات
+    questions: [],   // لاحقاً: Array.isArray(operatingsystems) ? operatingsystems : []
+  },
+  {
+    id: 'logicdesign',
+    code: 'LOGIC',
+    title: 'Logic Design',
+    subtitle: 'تصميم المنطق الرقمي',
+    summaryUrl: '',  // رابط Google Drive للملخص
+    lecturesUrl: '', // رابط Google Drive للمحاضرات
+    questions: [],   // لاحقاً: Array.isArray(logicdesign) ? logicdesign : []
   },
   {
     id: 'datastructures',
@@ -48,9 +72,18 @@ const SUBJECTS = [
     code: 'MATH',
     title: 'Advanced Calculus',
     subtitle: 'التفاضل والتكامل المتقدم',
-    summaryUrl: 'https://drive.google.com/file/d/1_f7koQe4YNmDMK51HXgXcvv8r69lW75n/view?usp=drive_link',  // ضع رابط Google Drive لملف الملخص المجمّع هنا
-    lecturesUrl: 'https://drive.google.com/file/d/1ggB1fjXHqG4t5rnAnQYjjW2_w6Nbv6G6/view?usp=sharing', // ضع رابط Google Drive لملف المحاضرات هنا
-    questions: [],   // لاحقاً: Array.isArray(calculus) ? calculus : []
+    summaryUrl: 'https://drive.google.com/file/d/1_f7koQe4YNmDMK51HXgXcvv8r69lW75n/view?usp=drive_link',  // رابط Google Drive لملف الملخص المجمّع
+    lecturesUrl: 'https://drive.google.com/file/d/1ggB1fjXHqG4t5rnAnQYjjW2_w6Nbv6G6/view?usp=sharing', // رابط Google Drive لملف المحاضرات
+    questions: [],   // لاحقاً: Array.isArray(advancedcalculus) ? advancedcalculus : []
+  },
+  {
+    id: 'communication',
+    code: 'COMM',
+    title: 'Communication & Presentation Skills',
+    subtitle: 'مهارات التواصل والعرض التقديمي',
+    summaryUrl: '',  // رابط Google Drive للملخص
+    lecturesUrl: '', // رابط Google Drive للمحاضرات
+    questions: Array.isArray(communication) ? communication : [],
   },
 ];
 
@@ -59,10 +92,13 @@ const SUBJECT_MAP = new Map(SUBJECTS.map((s) => [s.id, s]));
 const ASSETS = {
   '/style.css': { body: css, type: 'text/css;charset=UTF-8' },
   '/notify.css': { body: notifyCss, type: 'text/css;charset=UTF-8' },
+  '/loader.css': { body: loaderCss, type: 'text/css;charset=UTF-8' },
   '/summary.css': { body: summaryCss, type: 'text/css;charset=UTF-8' },
+  '/summary-hub.css': { body: summaryHubCss, type: 'text/css;charset=UTF-8' },
   '/js/shared/utils.js': { body: sharedUtilsJs, type: 'text/javascript;charset=UTF-8' },
   '/js/shared/storage.js': { body: sharedStorageJs, type: 'text/javascript;charset=UTF-8' },
   '/js/shared/notify.js': { body: sharedNotifyJs, type: 'text/javascript;charset=UTF-8' },
+  '/js/shared/loader.js': { body: sharedLoaderJs, type: 'text/javascript;charset=UTF-8' },
   '/js/quiz/parser.js': { body: quizParserJs, type: 'text/javascript;charset=UTF-8' },
   '/js/quiz/api.js': { body: quizApiJs, type: 'text/javascript;charset=UTF-8' },
   '/js/quiz/render.js': { body: quizRenderJs, type: 'text/javascript;charset=UTF-8' },
@@ -93,6 +129,7 @@ function resolveMaterialSource(rawValue) {
     return {
       isDrive: true,
       driveId: trimmed,
+      cacheKey: `drive:${trimmed}`,
       viewUrl: `https://drive.google.com/file/d/${trimmed}/view`,
       downloadUrl: `https://drive.usercontent.google.com/download?id=${trimmed}&export=download&confirm=t`,
     };
@@ -122,6 +159,7 @@ function resolveMaterialSource(rawValue) {
       return {
         isDrive: true,
         driveId: id,
+        cacheKey: `drive:${id}`,
         viewUrl: `https://drive.google.com/file/d/${id}/view`,
         downloadUrl: `https://drive.usercontent.google.com/download?id=${id}&export=download&confirm=t`,
       };
@@ -130,6 +168,7 @@ function resolveMaterialSource(rawValue) {
 
   return {
     isDrive: false,
+    cacheKey: `url:${trimmed}`,
     viewUrl: trimmed,
     downloadUrl: trimmed,
   };
@@ -151,10 +190,12 @@ function serializeSubject(s) {
     hasLectures,
     summaryViewUrl: hasSummary ? summarySrc.viewUrl : null,
     lecturesViewUrl: hasLectures ? lecturesSrc.viewUrl : null,
+    summaryCacheKey: hasSummary ? summarySrc.cacheKey : null,
+    lecturesCacheKey: hasLectures ? lecturesSrc.cacheKey : null,
   };
 }
 
-async function handlePdfProxy(request, subjectId, kind) {
+async function handlePdfProxy(request, subjectId, kind, url) {
   const subject = SUBJECT_MAP.get(subjectId);
   if (!subject) {
     return jsonResponse({ error: 'SUBJECT_NOT_FOUND', message: 'المادة غير موجودة.' }, 404);
@@ -234,7 +275,14 @@ async function handlePdfProxy(request, subjectId, kind) {
   const headers = new Headers();
   headers.set('content-type', 'application/pdf');
   headers.set('content-disposition', 'inline');
-  headers.set('cache-control', 'public, max-age=300');
+  headers.set('x-pdf-cache-key', encodeURIComponent(source.cacheKey));
+
+  const versionParam = url && url.searchParams.get('v');
+  if (versionParam && versionParam === source.cacheKey) {
+    headers.set('cache-control', 'public, max-age=31536000, immutable');
+  } else {
+    headers.set('cache-control', 'public, max-age=300');
+  }
 
   const acceptRanges = upstream.headers.get('accept-ranges');
   if (acceptRanges) headers.set('accept-ranges', acceptRanges);
@@ -295,7 +343,8 @@ export default {
       return handlePdfProxy(
         request,
         decodeURIComponent(parts[0]),
-        decodeURIComponent(parts[1])
+        decodeURIComponent(parts[1]),
+        url
       );
     }
 

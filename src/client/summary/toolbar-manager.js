@@ -3,6 +3,9 @@ export default String.raw`
   var STORAGE_KEY = 'mcq_summary_toolbar_state_v1';
   var MARGIN = 8;
   var DRAG_THRESHOLD = 6;
+  var QUICK_GAP = 10;
+  var QUICK_SAFE_PAD = 18;
+  var QUICK_CLOSE_DELAY = 420;
 
   var ICON_DRAG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="3.5" r="1.3"/><circle cx="10.5" cy="3.5" r="1.3"/><circle cx="5.5" cy="8" r="1.3"/><circle cx="10.5" cy="8" r="1.3"/><circle cx="5.5" cy="12.5" r="1.3"/><circle cx="10.5" cy="12.5" r="1.3"/></svg>';
   var ICON_DETACH = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14L21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>';
@@ -10,13 +13,34 @@ export default String.raw`
   var ICON_VERTICAL = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="8" y="3" width="8" height="18" rx="2"/></svg>';
   var ICON_HORIZONTAL = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="8" width="18" height="8" rx="2"/></svg>';
   var ICON_COLLAPSE = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><path d="M4 4l4 4M20 4l-4 4M4 20l4-4M20 20l-4-4"/></svg>';
-  var ICON_BALL = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+
+  var ICON_PEN = '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+  var ICON_HIGHLIGHTER = '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>';
+  var ICON_ERASER = '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>';
+  var ICON_PAN = '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v2"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></svg>';
 
   var body = document.body;
   var topbar = document.querySelector('header.topbar');
   var toolbar = document.querySelector('.reader-toolbar');
   var scroller = document.getElementById('pdf-scroller');
   if (!body || !topbar || !toolbar || !scroller) return;
+
+  function getToolIcon(tool) {
+    if (tool === 'highlighter') return ICON_HIGHLIGHTER;
+    if (tool === 'eraser') return ICON_ERASER;
+    if (tool === 'pan') return ICON_PAN;
+    return ICON_PEN;
+  }
+
+  function isDarkColor(hex) {
+    var m = String(hex || '').trim().match(/^#([0-9a-f]{6})$/i);
+    if (!m) return false;
+    var n = parseInt(m[1], 16);
+    var r = (n >> 16) & 255;
+    var g = (n >> 8) & 255;
+    var b = n & 255;
+    return (r * 299 + g * 587 + b * 114) / 1000 < 65;
+  }
 
   function loadState() {
     var fallback = {
@@ -95,20 +119,241 @@ export default String.raw`
   var ball = document.createElement('button');
   ball.type = 'button';
   ball.className = 'tb-fab-ball';
-  ball.title = 'فتح شريط الأدوات (أو اسحب للتحريك)';
-  ball.setAttribute('aria-label', 'فتح شريط الأدوات');
-  ball.innerHTML = ICON_BALL + '<span class="tb-fab-dot" aria-hidden="true"></span>';
+  ball.setAttribute('aria-label', 'فتح شريط الأدوات أو التبديل السريع');
+  ball.setAttribute('aria-haspopup', 'menu');
+  ball.setAttribute('aria-expanded', 'false');
+  ball.innerHTML = '<span class="tb-fab-icon" aria-hidden="true">' + ICON_PEN + '</span><span class="tb-fab-dot" aria-hidden="true"></span>';
   ball.hidden = true;
   document.body.appendChild(ball);
 
+  var ballIcon = ball.querySelector('.tb-fab-icon');
   var ballDot = ball.querySelector('.tb-fab-dot');
+  var lastRenderedTool = 'pen';
 
-  function updateBallDot() {
-    var activeSwatch = toolbar.querySelector('.swatch.active');
-    if (activeSwatch && ballDot) {
-      ballDot.style.background = activeSwatch.dataset.color || activeSwatch.style.backgroundColor || '#38bdf8';
+  // بناء قائمة التبديل السريع كعنصر مستقل عن زر الكرة
+  var quickMenu = document.createElement('div');
+  quickMenu.className = 'tb-fab-quick';
+  quickMenu.setAttribute('role', 'menu');
+  quickMenu.setAttribute('aria-label', 'تبديل سريع للأدوات والألوان');
+  quickMenu.dataset.side = 'right';
+  quickMenu.hidden = true;
+
+  var quickToolsRow = document.createElement('div');
+  quickToolsRow.className = 'tb-fq-tools';
+  quickToolsRow.setAttribute('role', 'group');
+  quickToolsRow.setAttribute('aria-label', 'الأدوات السريعة');
+
+  var QUICK_TOOLS = [
+    { tool: 'pen', label: 'قلم', icon: ICON_PEN },
+    { tool: 'highlighter', label: 'تظليل', icon: ICON_HIGHLIGHTER },
+    { tool: 'eraser', label: 'ممحاة', icon: ICON_ERASER }
+  ];
+
+  var quickToolBtns = QUICK_TOOLS.map(function (item) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tb-fq-tool';
+    b.dataset.tool = item.tool;
+    b.setAttribute('aria-pressed', 'false');
+    b.innerHTML = item.icon + '<span>' + item.label + '</span>';
+    b.addEventListener('click', function () {
+      var target = toolbar.querySelector('.tool-btn[data-tool="' + item.tool + '"]');
+      if (target) target.click();
+      syncQuickMenu();
+    });
+    quickToolsRow.appendChild(b);
+    return b;
+  });
+
+  var quickDivider = document.createElement('div');
+  quickDivider.className = 'tb-fq-divider';
+  quickDivider.setAttribute('aria-hidden', 'true');
+
+  var quickColorsRow = document.createElement('div');
+  quickColorsRow.className = 'tb-fq-colors';
+  quickColorsRow.setAttribute('role', 'group');
+  quickColorsRow.setAttribute('aria-label', 'الألوان');
+
+  function findToolbarSwatch(color) {
+    var list = toolbar.querySelectorAll('.swatch');
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].dataset.color === color) return list[i];
+    }
+    return null;
+  }
+
+  var quickSwatchBtns = Array.prototype.slice.call(toolbar.querySelectorAll('.swatch')).map(function (sw) {
+    var color = sw.dataset.color || sw.style.backgroundColor;
+    var label = sw.title || color;
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tb-fq-swatch';
+    b.dataset.color = color;
+    b.title = label;
+    b.setAttribute('aria-label', label);
+    b.setAttribute('aria-pressed', 'false');
+    b.style.background = color;
+    if (isDarkColor(color)) b.classList.add('is-dark');
+    b.addEventListener('click', function () {
+      var target = findToolbarSwatch(color);
+      if (target) target.click();
+      syncQuickMenu();
+    });
+    quickColorsRow.appendChild(b);
+    return b;
+  });
+
+  var quickHint = document.createElement('div');
+  quickHint.className = 'tb-fq-hint';
+  quickHint.textContent = 'اضغط على الكرة لفتح الشريط · اسحب للتحريك';
+
+  quickMenu.appendChild(quickToolsRow);
+  quickMenu.appendChild(quickDivider);
+  quickMenu.appendChild(quickColorsRow);
+  quickMenu.appendChild(quickHint);
+  document.body.appendChild(quickMenu);
+
+  var quickCloseTimer = null;
+  var quickHoverActive = false;
+  var ballDrag = null;
+
+  function isPointInQuickSafeZone(x, y) {
+    if (quickMenu.hidden) return false;
+    var b = ball.getBoundingClientRect();
+    var m = quickMenu.getBoundingClientRect();
+    var pad = QUICK_SAFE_PAD;
+    return (
+      x >= Math.min(b.left, m.left) - pad &&
+      x <= Math.max(b.right, m.right) + pad &&
+      y >= Math.min(b.top, m.top) - pad &&
+      y <= Math.max(b.bottom, m.bottom) + pad
+    );
+  }
+
+  function cancelQuickClose() {
+    if (quickCloseTimer) {
+      clearTimeout(quickCloseTimer);
+      quickCloseTimer = null;
     }
   }
+
+  function scheduleCloseQuickMenu() {
+    if (quickCloseTimer) return;
+    quickCloseTimer = setTimeout(closeQuickMenu, QUICK_CLOSE_DELAY);
+  }
+
+  function onQuickPointerMove(e) {
+    if (e.pointerType !== 'mouse') return;
+    if (isPointInQuickSafeZone(e.clientX, e.clientY)) {
+      cancelQuickClose();
+    } else {
+      scheduleCloseQuickMenu();
+    }
+  }
+
+  function onViewportLeave() {
+    scheduleCloseQuickMenu();
+  }
+
+  function closeQuickMenu() {
+    cancelQuickClose();
+    if (quickHoverActive) {
+      quickHoverActive = false;
+      window.removeEventListener('pointermove', onQuickPointerMove);
+      document.documentElement.removeEventListener('pointerleave', onViewportLeave);
+    }
+    quickMenu.classList.remove('is-open');
+    quickMenu.hidden = true;
+    ball.classList.remove('is-menu-open');
+    ball.setAttribute('aria-expanded', 'false');
+  }
+
+  function syncQuickMenu() {
+    var activeToolBtn = toolbar.querySelector('.tool-btn.active');
+    var activeTool = activeToolBtn ? (activeToolBtn.dataset.tool || 'pen') : 'pen';
+    var activeSwatch = toolbar.querySelector('.swatch.active');
+    var activeColor = activeSwatch
+      ? (activeSwatch.dataset.color || activeSwatch.style.backgroundColor || '#38bdf8')
+      : '#38bdf8';
+
+    if (ballDot) {
+      ballDot.style.background = activeColor;
+      ballDot.classList.toggle('is-dark', isDarkColor(activeColor));
+    }
+
+    if (ballIcon && lastRenderedTool !== activeTool) {
+      lastRenderedTool = activeTool;
+      ballIcon.innerHTML = getToolIcon(activeTool);
+    }
+
+    quickToolBtns.forEach(function (b) {
+      var isAct = b.dataset.tool === activeTool;
+      b.classList.toggle('active', isAct);
+      b.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+    });
+
+    quickSwatchBtns.forEach(function (b) {
+      var isAct = b.dataset.color === activeColor;
+      b.classList.toggle('active', isAct);
+      b.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+    });
+  }
+
+  function positionQuickMenu() {
+    var rect = ball.getBoundingClientRect();
+    var mw = quickMenu.offsetWidth || 214;
+    var mh = quickMenu.offsetHeight || 152;
+    var preferRight = (rect.left + rect.width / 2) < (window.innerWidth / 2);
+    var side = preferRight ? 'right' : 'left';
+    var rawX = preferRight ? (rect.right + QUICK_GAP) : (rect.left - mw - QUICK_GAP);
+    var rawY = rect.top + (rect.height - mh) / 2;
+    var clamped = clampPos(rawX, rawY, mw, mh);
+
+    quickMenu.dataset.side = side;
+    quickMenu.style.left = clamped.x + 'px';
+    quickMenu.style.top = clamped.y + 'px';
+  }
+
+  function openQuickMenu() {
+    cancelQuickClose();
+    if (state.mode !== 'collapsed' || ballDrag || body.classList.contains('is-hub-mode')) return;
+    syncQuickMenu();
+    if (quickMenu.hidden) {
+      quickMenu.hidden = false;
+      positionQuickMenu();
+      void quickMenu.offsetWidth;
+      quickMenu.classList.add('is-open');
+    }
+    ball.classList.add('is-menu-open');
+    ball.setAttribute('aria-expanded', 'true');
+    if (!quickHoverActive) {
+      quickHoverActive = true;
+      window.addEventListener('pointermove', onQuickPointerMove, { passive: true });
+      document.documentElement.addEventListener('pointerleave', onViewportLeave);
+    }
+  }
+
+  ball.addEventListener('pointerenter', function (e) {
+    if (e.pointerType !== 'mouse') return;
+    openQuickMenu();
+  });
+
+  quickMenu.addEventListener('pointerenter', function (e) {
+    if (e.pointerType !== 'mouse') return;
+    cancelQuickClose();
+  });
+
+  document.addEventListener('pointerdown', function (e) {
+    if (quickMenu.hidden) return;
+    if (ball.contains(e.target) || quickMenu.contains(e.target)) return;
+    closeQuickMenu();
+  });
+
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !quickMenu.hidden) {
+      closeQuickMenu();
+    }
+  });
 
   function applyState(anchorRect) {
     var isFloating = state.mode === 'floating';
@@ -121,6 +366,9 @@ export default String.raw`
     toolbar.dataset.wmState = state.mode;
 
     ball.hidden = !isCollapsed;
+    if (!isCollapsed) {
+      closeQuickMenu();
+    }
 
     dockBtn.title = isFloating ? 'تثبيت الشريط أعلى الصفحة' : 'فصل الشريط ليتحرك بحرية';
     dockBtn.setAttribute('aria-label', dockBtn.title);
@@ -167,7 +415,7 @@ export default String.raw`
       ball.style.top = clampedBall.y + 'px';
     }
 
-    updateBallDot();
+    syncQuickMenu();
     saveState();
   }
 
@@ -192,8 +440,26 @@ export default String.raw`
   });
 
   toolbar.addEventListener('click', function () {
-    updateBallDot();
+    syncQuickMenu();
   });
+
+  // مزامنة تلقائية عند تبديل الأدوات باختصارات الكيبورد (P / H / E / V)
+  if (typeof MutationObserver === 'function') {
+    var classObserver = new MutationObserver(function (mutations) {
+      for (var i = 0; i < mutations.length; i++) {
+        var el = mutations[i].target;
+        if (el && el.classList && (el.classList.contains('tool-btn') || el.classList.contains('swatch'))) {
+          syncQuickMenu();
+          return;
+        }
+      }
+    });
+    classObserver.observe(toolbar, {
+      attributes: true,
+      attributeFilter: ['class'],
+      subtree: true
+    });
+  }
 
   // سحب الشريط العائم من المقبض
   var barDrag = null;
@@ -244,11 +510,10 @@ export default String.raw`
   dragHandle.addEventListener('pointercancel', endBarDrag);
 
   // سحب الكرة العائمة أو الضغط عليها لفتح الشريط
-  var ballDrag = null;
-
   ball.addEventListener('pointerdown', function (e) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
+    closeQuickMenu();
     var rect = ball.getBoundingClientRect();
     ballDrag = {
       id: e.pointerId,
@@ -362,6 +627,7 @@ export default String.raw`
 
   window.addEventListener('resize', function () {
     updateTopbarHeight();
+    closeQuickMenu();
     if (state.mode !== 'docked') {
       applyState(null);
     }

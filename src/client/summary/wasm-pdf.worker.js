@@ -2,8 +2,11 @@ export default String.raw`
 import { init } from '/wasm/index.browser.js';
 
 var WASM_URL = '/wasm/pdfium.wasm';
+var PDF_CACHE_NAME = 'mcq-pdf-cache-v1';
+var MAX_CACHE_FILE_BYTES = 150 * 1024 * 1024;
 var FPDF_ANNOT = 0x01;
-var MAX_RENDER_PIXELS = 16000000;
+var MAX_RENDER_PIXELS = 8000000;
+var MAX_STREAM_MALLOC = 256 * 1024 * 1024;
 
 var pdfium = null;
 var initPromise = null;
@@ -11,6 +14,76 @@ var docPtr = 0;
 var docBytesPtr = 0;
 var numPages = 0;
 var pageSizes = [];
+
+var loadSeq = 0;
+var activeFetchCtrl = null;
+
+function hasCacheApi() {
+  return typeof self.caches !== 'undefined' && self.caches && typeof self.caches.open === 'function';
+}
+
+async function readCachedResponse(cacheUrl, expectedKey) {
+  if (!hasCacheApi() || !cacheUrl) return null;
+  try {
+    var cache = await self.caches.open(PDF_CACHE_NAME);
+    var res = await cache.match(cacheUrl);
+    if (!res) return null;
+    var savedKey = '';
+    try {
+      savedKey = decodeURIComponent(res.headers.get('x-mcq-source-key') || '');
+    } catch (e) {
+      savedKey = '';
+    }
+    if (expectedKey && savedKey !== expectedKey) {
+      await cache.delete(cacheUrl).catch(function () {});
+      return null;
+    }
+    return res;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function deleteCachedEntry(cacheUrl) {
+  if (!hasCacheApi() || !cacheUrl) return;
+  try {
+    var cache = await self.caches.open(PDF_CACHE_NAME);
+    await cache.delete(cacheUrl);
+  } catch (e) {}
+}
+
+async function saveBytesToCache(cacheUrl, sourceKey, bytesCopy, id, myLoad) {
+  if (!hasCacheApi() || !cacheUrl || !sourceKey || !bytesCopy || !bytesCopy.byteLength) return;
+  try {
+    var cache = await self.caches.open(PDF_CACHE_NAME);
+    var headers = new Headers({
+      'content-type': 'application/pdf',
+      'content-length': String(bytesCopy.byteLength),
+      'x-mcq-source-key': encodeURIComponent(sourceKey),
+      'x-mcq-cached-at': String(Date.now())
+    });
+    await cache.put(cacheUrl, new Response(bytesCopy, { status: 200, headers: headers }));
+    self.postMessage({
+      type: 'cache',
+      id: id,
+      loadSeq: myLoad,
+      cacheUrl: cacheUrl,
+      sourceKey: sourceKey,
+      status: 'saved',
+      size: bytesCopy.byteLength
+    });
+  } catch (cacheErr) {
+    self.postMessage({
+      type: 'cache',
+      id: id,
+      loadSeq: myLoad,
+      cacheUrl: cacheUrl,
+      sourceKey: sourceKey,
+      status: 'error',
+      error: cacheErr && cacheErr.message ? cacheErr.message : String(cacheErr)
+    });
+  }
+}
 
 async function ensurePdfium() {
   if (pdfium) return pdfium;
@@ -33,6 +106,13 @@ async function ensurePdfium() {
   return initPromise;
 }
 
+function abortActiveFetch() {
+  if (activeFetchCtrl) {
+    try { activeFetchCtrl.abort(); } catch (e) {}
+    activeFetchCtrl = null;
+  }
+}
+
 function closeDoc() {
   if (docPtr && pdfium) {
     pdfium.FPDF_CloseDocument(docPtr);
@@ -46,6 +126,33 @@ function closeDoc() {
 
   numPages = 0;
   pageSizes = [];
+}
+
+function emitProgress(id, myLoad, stage, loaded, total) {
+  self.postMessage({
+    type: 'progress',
+    id: id,
+    loadSeq: myLoad,
+    stage: stage,
+    loaded: loaded || 0,
+    total: total || 0
+  });
+}
+
+function getResponseTotal(res, expectedTotal) {
+  var cr = res.headers.get('content-range');
+  if (cr) {
+    var m = cr.match(/\/(\d+)\s*$/);
+    if (m) return parseInt(m[1], 10) || 0;
+  }
+  if (!res.headers.get('content-encoding')) {
+    var cl = res.headers.get('content-length');
+    if (cl) {
+      var n = parseInt(cl, 10);
+      if (n > 0) return n;
+    }
+  }
+  return expectedTotal > 0 ? expectedTotal : 0;
 }
 
 function getPageSize(pageIndex) {
@@ -142,56 +249,285 @@ self.onmessage = async function (e) {
 
   try {
     if (msg.type === 'load') {
-      await ensurePdfium();
-      closeDoc();
+      var myLoad = ++loadSeq;
+      abortActiveFetch();
 
-      var buffer = msg.buffer;
-      if (!buffer && msg.url) {
-        var res = await fetch(msg.url);
-        if (!res.ok) {
-          throw new Error('HTTP ' + res.status + ' أثناء جلب ملف الـ PDF.');
+      if (!pdfium) {
+        emitProgress(id, myLoad, 'engine', 0, 0);
+        await ensurePdfium();
+      }
+      if (myLoad !== loadSeq) {
+        self.postMessage({ id: id, ok: false, aborted: true, error: 'تم إلغاء التحميل.' });
+        return;
+      }
+
+      var streamPtr = 0;
+      var byteLen = 0;
+      var isCacheRead = Boolean(msg.useCacheOnly);
+      var responseStatus = 0;
+      var readStage = isCacheRead ? 'cache' : 'download';
+
+      try {
+        if (msg.buffer) {
+          var buf = msg.buffer;
+          byteLen = buf.byteLength || 0;
+          if (!byteLen) throw new Error('ملف الـ PDF فارغ أو تعذّر قراءته.');
+
+          emitProgress(id, myLoad, 'parse', byteLen, byteLen);
+          closeDoc();
+
+          streamPtr = pdfium.pdfium.wasmExports.malloc(byteLen);
+          if (!streamPtr) {
+            throw new Error('فشل حجز ذاكرة WASM لحجم الملف (' + byteLen + ' بايت).');
+          }
+          pdfium.pdfium.HEAPU8.set(new Uint8Array(buf), streamPtr);
+          buf = null;
+        } else if (isCacheRead || msg.url) {
+          var ctrl = null;
+          var reader = null;
+          var fallbackChunks = null;
+
+          try {
+            var res = null;
+            if (isCacheRead) {
+              res = await readCachedResponse(msg.cacheUrl, msg.sourceKey);
+              if (!res) {
+                self.postMessage({ id: id, ok: false, cacheMiss: true, error: 'الملف غير موجود في الكاش.' });
+                return;
+              }
+            } else {
+              ctrl = new AbortController();
+              activeFetchCtrl = ctrl;
+              res = await fetch(msg.url, { signal: ctrl.signal });
+              if (!res.ok) {
+                throw new Error('HTTP ' + res.status + ' أثناء جلب ملف الـ PDF.');
+              }
+              var resCt = (res.headers.get('content-type') || '').toLowerCase();
+              if (resCt.indexOf('text/html') !== -1) {
+                throw new Error('Google Drive أرجع صفحة HTML بدلاً من ملف PDF.');
+              }
+            }
+
+            responseStatus = res.status || 200;
+
+            if (myLoad !== loadSeq) {
+              self.postMessage({ id: id, ok: false, aborted: true, error: 'تم إلغاء التحميل.' });
+              return;
+            }
+
+            var total = getResponseTotal(res, msg.expectedTotal || 0);
+            if (!res.body || !res.body.getReader) {
+              emitProgress(id, myLoad, readStage, 0, total);
+              var fullBuf = await res.arrayBuffer();
+              if (myLoad !== loadSeq) {
+                self.postMessage({ id: id, ok: false, aborted: true, error: 'تم إلغاء التحميل.' });
+                return;
+              }
+              byteLen = fullBuf.byteLength || 0;
+              if (!byteLen) {
+                if (isCacheRead) {
+                  await deleteCachedEntry(msg.cacheUrl);
+                  self.postMessage({ id: id, ok: false, cacheMiss: true, error: 'النسخة المحفوظة في الكاش فارغة.' });
+                  return;
+                }
+                throw new Error('ملف الـ PDF فارغ أو تعذّر قراءته.');
+              }
+
+              emitProgress(id, myLoad, 'parse', byteLen, byteLen);
+              closeDoc();
+
+              streamPtr = pdfium.pdfium.wasmExports.malloc(byteLen);
+              if (!streamPtr) {
+                throw new Error('فشل حجز ذاكرة WASM لحجم الملف (' + byteLen + ' بايت).');
+              }
+              pdfium.pdfium.HEAPU8.set(new Uint8Array(fullBuf), streamPtr);
+              fullBuf = null;
+            } else {
+              emitProgress(id, myLoad, readStage, 0, total);
+              closeDoc();
+
+              var streamCap = 0;
+              if (total > 0 && total <= MAX_STREAM_MALLOC) {
+                streamPtr = pdfium.pdfium.wasmExports.malloc(total);
+                if (!streamPtr) {
+                  throw new Error('فشل حجز ذاكرة WASM لحجم الملف (' + total + ' بايت).');
+                }
+                streamCap = total;
+              } else {
+                fallbackChunks = [];
+              }
+
+              reader = res.body.getReader();
+              var offset = 0;
+              var lastEmitTime = performance.now();
+              var lastEmitPct = total > 0 ? 0 : -1;
+
+              while (true) {
+                var step = await reader.read();
+                if (myLoad !== loadSeq) {
+                  try { reader.cancel(); } catch (cancelErr) {}
+                  self.postMessage({ id: id, ok: false, aborted: true, error: 'تم إلغاء التحميل.' });
+                  return;
+                }
+                if (step.done) break;
+
+                var chunk = step.value;
+                if (!chunk || !chunk.byteLength) continue;
+
+                if (!fallbackChunks) {
+                  if (offset + chunk.byteLength <= streamCap) {
+                    pdfium.pdfium.HEAPU8.set(chunk, streamPtr + offset);
+                    offset += chunk.byteLength;
+                  } else {
+                    fallbackChunks = [];
+                    if (offset > 0) {
+                      fallbackChunks.push(new Uint8Array(pdfium.pdfium.HEAPU8.subarray(streamPtr, streamPtr + offset)));
+                    }
+                    pdfium.pdfium.wasmExports.free(streamPtr);
+                    streamPtr = 0;
+                    streamCap = 0;
+                    fallbackChunks.push(chunk);
+                    offset += chunk.byteLength;
+                  }
+                } else {
+                  fallbackChunks.push(chunk);
+                  offset += chunk.byteLength;
+                }
+
+                var now = performance.now();
+                var currentTotal = fallbackChunks ? 0 : total;
+                if (currentTotal > 0) {
+                  var pct = Math.min(100, Math.floor((offset / currentTotal) * 100));
+                  if (pct !== lastEmitPct && (now - lastEmitTime >= 60 || pct === 100)) {
+                    lastEmitTime = now;
+                    lastEmitPct = pct;
+                    emitProgress(id, myLoad, readStage, offset, currentTotal);
+                  }
+                } else if (now - lastEmitTime >= 100) {
+                  lastEmitTime = now;
+                  emitProgress(id, myLoad, readStage, offset, 0);
+                }
+              }
+
+              byteLen = offset;
+              if (!byteLen) {
+                if (isCacheRead) {
+                  await deleteCachedEntry(msg.cacheUrl);
+                  self.postMessage({ id: id, ok: false, cacheMiss: true, error: 'النسخة المحفوظة في الكاش فارغة.' });
+                  return;
+                }
+                throw new Error('ملف الـ PDF فارغ أو تعذّر قراءته.');
+              }
+
+              emitProgress(id, myLoad, readStage, byteLen, fallbackChunks ? 0 : Math.max(total, byteLen));
+              emitProgress(id, myLoad, 'parse', byteLen, byteLen);
+
+              if (fallbackChunks) {
+                streamPtr = pdfium.pdfium.wasmExports.malloc(byteLen);
+                if (!streamPtr) {
+                  throw new Error('فشل حجز ذاكرة WASM لحجم الملف (' + byteLen + ' بايت).');
+                }
+                var writePos = 0;
+                for (var i = 0; i < fallbackChunks.length; i++) {
+                  pdfium.pdfium.HEAPU8.set(fallbackChunks[i], streamPtr + writePos);
+                  writePos += fallbackChunks[i].byteLength;
+                }
+                fallbackChunks = null;
+              }
+            }
+          } finally {
+            if (ctrl && activeFetchCtrl === ctrl) activeFetchCtrl = null;
+            fallbackChunks = null;
+            reader = null;
+          }
+        } else {
+          throw new Error('لم يتم تمرير رابط أو بيانات لملف الـ PDF.');
         }
-        buffer = await res.arrayBuffer();
+
+        if (myLoad !== loadSeq) {
+          self.postMessage({ id: id, ok: false, aborted: true, error: 'تم إلغاء التحميل.' });
+          return;
+        }
+
+        docBytesPtr = streamPtr;
+        streamPtr = 0;
+
+        try {
+          docPtr = pdfium.FPDF_LoadMemDocument(docBytesPtr, byteLen, '');
+          if (!docPtr) {
+            if (isCacheRead) {
+              closeDoc();
+              await deleteCachedEntry(msg.cacheUrl);
+              self.postMessage({ id: id, ok: false, cacheMiss: true, error: 'النسخة المحفوظة في الكاش غير صالحة.' });
+              return;
+            }
+            throw new Error('فشل PDFium في فتح الملف (تأكد أنه PDF سليم وغير محمي بكلمة مرور).');
+          }
+
+          numPages = pdfium.FPDF_GetPageCount(docPtr);
+          if (numPages <= 0) {
+            if (isCacheRead) {
+              closeDoc();
+              await deleteCachedEntry(msg.cacheUrl);
+              self.postMessage({ id: id, ok: false, cacheMiss: true, error: 'النسخة المحفوظة في الكاش بلا صفحات صالحة.' });
+              return;
+            }
+            throw new Error('الملف لا يحتوي على صفحات صالحة.');
+          }
+
+          var firstSize = getPageSize(0);
+          pageSizes[0] = firstSize;
+
+          var cacheCopy = null;
+          var shouldSaveCache =
+            !isCacheRead &&
+            responseStatus === 200 &&
+            Boolean(msg.saveToCache && msg.cacheUrl && msg.sourceKey && hasCacheApi()) &&
+            byteLen <= MAX_CACHE_FILE_BYTES;
+
+          if (shouldSaveCache) {
+            try {
+              cacheCopy = pdfium.pdfium.HEAPU8.slice(docBytesPtr, docBytesPtr + byteLen);
+            } catch (copyErr) {
+              cacheCopy = null;
+            }
+          }
+
+          self.postMessage({
+            id: id,
+            ok: true,
+            loadSeq: myLoad,
+            numPages: numPages,
+            firstSize: firstSize,
+            fromCache: isCacheRead
+          });
+
+          if (cacheCopy) {
+            saveBytesToCache(msg.cacheUrl, msg.sourceKey, cacheCopy, id, myLoad);
+            cacheCopy = null;
+          }
+        } catch (loadErr) {
+          closeDoc();
+          throw loadErr;
+        }
+      } finally {
+        if (streamPtr && pdfium) {
+          pdfium.pdfium.wasmExports.free(streamPtr);
+          streamPtr = 0;
+        }
       }
-      if (!buffer || !buffer.byteLength) {
-        throw new Error('ملف الـ PDF فارغ أو تعذّر قراءته.');
-      }
-
-      var bytes = new Uint8Array(buffer);
-      var memPtr = pdfium.pdfium.wasmExports.malloc(bytes.byteLength);
-      if (!memPtr) {
-        throw new Error('فشل حجز ذاكرة WASM لحجم الملف (' + bytes.byteLength + ' بايت).');
-      }
-
-      pdfium.pdfium.HEAPU8.set(bytes, memPtr);
-      docBytesPtr = memPtr;
-
-      docPtr = pdfium.FPDF_LoadMemDocument(memPtr, bytes.byteLength, '');
-      if (!docPtr) {
-        closeDoc();
-        throw new Error('فشل PDFium في فتح الملف (تأكد أنه PDF سليم وغير محمي بكلمة مرور).');
-      }
-
-      numPages = pdfium.FPDF_GetPageCount(docPtr);
-      if (numPages <= 0) {
-        closeDoc();
-        throw new Error('الملف لا يحتوي على صفحات صالحة.');
-      }
-
-      var firstSize = getPageSize(0);
-      pageSizes[0] = firstSize;
-
-      self.postMessage({
-        id: id,
-        ok: true,
-        numPages: numPages,
-        firstSize: firstSize
-      });
       return;
     }
 
     if (msg.type === 'render') {
-      if (!docPtr) throw new Error('لا يوجد مستند PDF مفتوح.');
+      if (msg.loadSeq !== undefined && msg.loadSeq !== loadSeq) {
+        self.postMessage({ id: id, ok: false, aborted: true, error: 'طلب قديم.' });
+        return;
+      }
+      if (!docPtr) {
+        self.postMessage({ id: id, ok: false, aborted: true, error: 'لا يوجد مستند PDF مفتوح.' });
+        return;
+      }
 
       var pageIndex = msg.pageNum - 1;
       if (pageIndex < 0 || pageIndex >= numPages) {
@@ -245,6 +581,8 @@ self.onmessage = async function (e) {
     }
 
     if (msg.type === 'close') {
+      loadSeq++;
+      abortActiveFetch();
       closeDoc();
       self.postMessage({ id: id, ok: true });
       return;
@@ -252,9 +590,11 @@ self.onmessage = async function (e) {
 
     throw new Error('أمر غير معروف: ' + msg.type);
   } catch (err) {
+    var aborted = Boolean(err && err.name === 'AbortError');
     self.postMessage({
       id: id,
       ok: false,
+      aborted: aborted,
       error: err && err.message ? err.message : String(err)
     });
   }

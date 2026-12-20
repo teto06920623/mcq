@@ -113,9 +113,11 @@ export const summaryHtml = `
   <title>MCQ Hub | الملخصات والمحاضرات</title>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/notify.css">
+  <link rel="stylesheet" href="/loader.css">
   <link rel="stylesheet" href="/summary.css">
+  <link rel="stylesheet" href="/summary-hub.css">
 </head>
-<body class="summary-body">
+<body class="summary-body is-hub-mode">
   <header class="topbar">
     <div class="topbar-inner summary-topbar-inner">
       <a href="/" class="brand">
@@ -124,26 +126,48 @@ export const summaryHtml = `
       </a>
       <nav class="nav-tabs" aria-label="التنقل الرئيسي">
         <a href="/" class="nav-tab">بنك الأسئلة</a>
-        <a href="/summary" class="nav-tab active">الملخص</a>
+        <a href="/summary" class="nav-tab active" id="nav-summary">الملخص</a>
       </nav>
     </div>
   </header>
 
   <div class="summary-shell">
+    <input type="file" id="pdf-file-input" accept="application/pdf" hidden>
+
+    <section id="subject-hub" class="hub-shell" aria-label="المواد الدراسية">
+      <div class="hub-inner">
+        <div class="hub-hero">
+          <div class="hub-hero-copy">
+            <span class="code-pill">PDF LIBRARY</span>
+            <h1>المواد الدراسية</h1>
+            <p>اضغط على كارت المادة لاختيار المحاضرات أو ملخص السيكشن والكتابة عليه مباشرة.</p>
+          </div>
+          <button type="button" id="hub-open-local-btn" class="ghost-btn">
+            فتح PDF من الجهاز
+          </button>
+					<button type="button" id="refresh-pdf-btn" class="tb-btn" hidden title="إعادة تحميل أحدث نسخة من الملف وتحديث الكاش">
+						تحديث
+					</button>
+        </div>
+
+        <div id="hub-grid" class="hub-grid">
+          <div class="hub-state">جارٍ تحميل المواد...</div>
+        </div>
+      </div>
+    </section>
+
     <div class="reader-toolbar" role="toolbar" aria-label="أدوات القارئ والرسم">
       <div class="tb-group">
-        <select id="summary-select" class="tb-select" title="اختر المادة"></select>
-        <div class="tb-group kind-group" role="group" aria-label="نوع الملف">
-          <button type="button" class="tb-btn kind-btn active" data-kind="summary">ملخص</button>
-          <button type="button" class="tb-btn kind-btn" data-kind="lectures">محاضرات</button>
-        </div>
-        <button type="button" id="open-local-btn" class="tb-btn accent-outline" title="فتح ملف PDF من الجهاز">
+        <button type="button" id="back-to-hub-btn" class="tb-btn accent-outline" title="العودة لكروت المواد">
+          → المواد
+        </button>
+        <span id="active-doc-label" class="tb-meta tb-doc-label" dir="auto" hidden></span>
+        <button type="button" id="open-local-btn" class="tb-btn" title="فتح ملف PDF من الجهاز">
           فتح PDF
         </button>
         <a id="open-drive-link" class="tb-btn" target="_blank" rel="noopener noreferrer" hidden title="فتح الملف مباشرة على Google Drive">
           Drive ↗
         </a>
-        <input type="file" id="pdf-file-input" accept="application/pdf" hidden>
       </div>
 
       <div class="tb-sep"></div>
@@ -208,14 +232,15 @@ export const summaryHtml = `
       <span id="save-status" class="tb-status">جاهز</span>
     </div>
 
-    <div id="pdf-scroller" class="pdf-scroller" data-tool="pen">
+    <div id="pdf-scroller" class="pdf-scroller" data-tool="pen" hidden>
       <div id="reader-empty" class="reader-empty">
         <span class="code-pill">PDF NOTES</span>
-        <h2 id="empty-title">جارٍ تجهيز الملف</h2>
-        <p id="empty-desc">اختر المادة ونوع الملف (ملخص أو محاضرات). يمكنك أيضاً فتح ملف PDF من جهازك وحفظه مع ملاحظاتك محلياً.</p>
+        <h2 id="empty-title">لا يوجد ملف محمّل</h2>
+        <p id="empty-desc">اختر ملف PDF من جهازك لحفظه مع ملاحظاتك محلياً، أو ارجع إلى كروت المواد.</p>
         <div class="empty-actions">
           <button type="button" id="empty-open-btn" class="primary-btn">اختيار ملف PDF من الجهاز</button>
           <a id="empty-drive-link" class="ghost-btn" target="_blank" rel="noopener noreferrer" hidden>فتح على Google Drive ↗</a>
+          <button type="button" id="empty-back-btn" class="ghost-btn">→ العودة للمواد</button>
         </div>
       </div>
       <div id="pdf-pages" class="pdf-pages"></div>
