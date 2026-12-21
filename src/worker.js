@@ -29,8 +29,18 @@ import datastructures from './questions/datastructures.js';
 // import operatingsystems from './questions/operatingsystems.js';
 import probabilityandstatistics from './questions/probabilityandstatistics.js';
 import advancedcalculus from './questions/advancedcalculus.js';
+import computersystems from './questions/computersystems.js';
 
 const SUBJECTS = [
+  {
+    id: 'computersystems',
+    code: 'CS 101',
+    title: 'Introduction to Computer Systems',
+    subtitle: 'مقدمة في نظم الحاسب',
+    summaryUrl: '',  // رابط Google Drive للملخص
+    lecturesUrl: '', // رابط Google Drive للمحاضرات
+    questions: Array.isArray(computersystems) ? computersystems : [],
+  },
   {
     id: 'probabilityandstatistics',
     code: 'STAT',
