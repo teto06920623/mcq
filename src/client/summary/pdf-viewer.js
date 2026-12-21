@@ -1,6 +1,10 @@
 export default String.raw`
 var WASM_WORKER_URL = '/js/summary/wasm-pdf.worker.js';
 var MAX_RENDERED_PAGES = 8;
+var MIN_SCALE = 0.4;
+var MAX_SCALE = 3.5;
+var WHEEL_ZOOM_SENSITIVITY = 0.008;
+var WHEEL_COMMIT_DELAY = 160;
 
 export function createPdfViewer(opts) {
   var scroller = opts.scroller;
@@ -8,8 +12,10 @@ export function createPdfViewer(opts) {
   var inkEngine = opts.inkEngine;
   var onReady = opts.onReady || function () {};
   var onPageChange = opts.onPageChange || function () {};
+  var onZoomChange = opts.onZoomChange || function () {};
   var onError = opts.onError || function () {};
   var onCacheEvent = opts.onCacheEvent || function () {};
+  var getTool = opts.getTool || function () { return scroller.getAttribute('data-tool') || 'pen'; };
 
   var worker = null;
   var reqSeq = 0;
@@ -32,6 +38,275 @@ export function createPdfViewer(opts) {
   var pageDims = new Map();
   var scrollRaf = false;
   var activePage = 1;
+
+  // حالة إيماءات الصابعين (تحريك + زووم) وزووم تاتش باد الـ PC
+  var touchPts = new Map();
+  var gesture = null;
+  var touchCooldown = false;
+  var wheelCommitTimer = null;
+
+  function isPanMode() {
+    return getTool() === 'pan';
+  }
+
+  function findAnchorSlot(clientX, clientY) {
+    if (!slots.length) return null;
+    var best = null;
+    var bestDist = Infinity;
+    for (var i = 0; i < slots.length; i++) {
+      var s = slots[i];
+      var r = s.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (clientY >= r.top && clientY <= r.bottom && clientX >= r.left && clientX <= r.right) {
+        return { slot: s, rect: r };
+      }
+      var dy = clientY < r.top ? (r.top - clientY) : (clientY > r.bottom ? clientY - r.bottom : 0);
+      var dx = clientX < r.left ? (r.left - clientX) : (clientX > r.right ? clientX - r.right : 0);
+      var d = dx * dx + dy * dy;
+      if (d < bestDist) {
+        bestDist = d;
+        best = { slot: s, rect: r };
+      }
+    }
+    return best;
+  }
+
+  function clearPreviewTransform() {
+    pagesEl.style.transform = '';
+    pagesEl.style.transformOrigin = '';
+    pagesEl.style.willChange = '';
+  }
+
+  function resetGestureState() {
+    if (wheelCommitTimer) {
+      clearTimeout(wheelCommitTimer);
+      wheelCommitTimer = null;
+    }
+    gesture = null;
+    touchPts.clear();
+    touchCooldown = false;
+    clearPreviewTransform();
+  }
+
+  function beginTransformGesture(source, mx0, my0, startDist) {
+    if (!numPages) return false;
+    if (wheelCommitTimer) {
+      clearTimeout(wheelCommitTimer);
+      wheelCommitTimer = null;
+    }
+    if (gesture && gesture.source !== source) {
+      commitTransformGesture();
+    }
+    var pr0 = pagesEl.getBoundingClientRect();
+    var found = findAnchorSlot(mx0, my0);
+    var u = found ? (mx0 - found.rect.left) / found.rect.width : 0;
+    var v = found ? (my0 - found.rect.top) / found.rect.height : 0;
+
+    pagesEl.style.transformOrigin = '0 0';
+    pagesEl.style.willChange = 'transform';
+
+    gesture = {
+      source: source,
+      startScale: scale,
+      startDist: startDist > 0 ? startDist : 1,
+      mx0: mx0,
+      my0: my0,
+      lastRatio: 1,
+      lastMx: mx0,
+      lastMy: my0,
+      pr0: pr0,
+      anchorSlot: found ? found.slot : null,
+      u: u,
+      v: v
+    };
+    return true;
+  }
+
+  function updateTransformGesture(mx, my, rawRatio) {
+    if (!gesture) return;
+    var minR = MIN_SCALE / gesture.startScale;
+    var maxR = MAX_SCALE / gesture.startScale;
+    var ratio = Math.max(minR, Math.min(maxR, rawRatio));
+
+    var contentX = gesture.mx0 - gesture.pr0.left;
+    var contentY = gesture.my0 - gesture.pr0.top;
+    var tx = mx - gesture.pr0.left - contentX * ratio;
+    var ty = my - gesture.pr0.top - contentY * ratio;
+
+    pagesEl.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + ratio + ')';
+    gesture.lastRatio = ratio;
+    gesture.lastMx = mx;
+    gesture.lastMy = my;
+  }
+
+  function applyPanOnly(anchor) {
+    if (!anchor) return;
+    if (anchor.slot && anchor.slot.isConnected) {
+      var rect = anchor.slot.getBoundingClientRect();
+      scroller.scrollLeft += (rect.left + anchor.u * rect.width) - anchor.clientX;
+      scroller.scrollTop += (rect.top + anchor.v * rect.height) - anchor.clientY;
+    } else if (typeof anchor.dx === 'number' && typeof anchor.dy === 'number') {
+      scroller.scrollLeft -= anchor.dx;
+      scroller.scrollTop -= anchor.dy;
+    }
+  }
+
+  function commitTransformGesture() {
+    if (!gesture) return;
+    var g = gesture;
+    gesture = null;
+    if (wheelCommitTimer) {
+      clearTimeout(wheelCommitTimer);
+      wheelCommitTimer = null;
+    }
+    clearPreviewTransform();
+
+    var targetScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, Math.round(g.startScale * g.lastRatio * 100) / 100));
+    var nextScale = setScale(targetScale, {
+      slot: g.anchorSlot,
+      u: g.u,
+      v: g.v,
+      clientX: g.lastMx,
+      clientY: g.lastMy,
+      dx: g.lastMx - g.mx0,
+      dy: g.lastMy - g.my0
+    });
+    onZoomChange(nextScale);
+    detectVisiblePage();
+  }
+
+  // أوضاع الرسم: صابع واحد يكتب (أو يُتجاهل في "قلم فقط")، وصابعين للتحريك + الزووم
+  scroller.addEventListener('pointerdown', function (e) {
+    if (e.pointerType !== 'touch' || isPanMode() || !numPages) return;
+    // لا تتدخل إطلاقاً إذا كان القلم الرقمي يكتب حالياً
+    if (inkEngine.isPenDrawing()) return;
+
+    touchPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (touchPts.size >= 2 && !gesture) {
+      // لو المستخدم بالفعل بدأ يرسم خط طويل بالصابع، تجاهل الصابع التاني حتى لا يُقطع الرسم
+      if (inkEngine.isTouchDrawingEstablished()) return;
+
+      var ids = Array.from(touchPts.keys());
+      var p1 = touchPts.get(ids[0]);
+      var p2 = touchPts.get(ids[1]);
+      var dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      if (dist < 8) dist = 8;
+
+      inkEngine.cancelTentativeTouchDraw();
+      touchCooldown = true;
+      if (beginTransformGesture('pointer', (p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5, dist)) {
+        if (e.cancelable) e.preventDefault();
+      }
+    }
+  }, true);
+
+  window.addEventListener('pointermove', function (e) {
+    if (e.pointerType !== 'touch' || !touchPts.has(e.pointerId)) return;
+    touchPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (gesture && gesture.source === 'pointer' && touchPts.size >= 2) {
+      var ids = Array.from(touchPts.keys());
+      var a = touchPts.get(ids[0]);
+      var b = touchPts.get(ids[1]);
+      var dist = Math.hypot(b.x - a.x, b.y - a.y);
+      var ratio = gesture.startDist > 0 ? dist / gesture.startDist : 1;
+      updateTransformGesture((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, ratio);
+      if (e.cancelable) e.preventDefault();
+    }
+  }, { capture: true, passive: false });
+
+  function onGlobalPointerEnd(e) {
+    if (e.pointerType !== 'touch' || !touchPts.has(e.pointerId)) return;
+    touchPts.delete(e.pointerId);
+
+    if (gesture && gesture.source === 'pointer' && touchPts.size < 2) {
+      commitTransformGesture();
+    }
+    if (touchPts.size === 0) {
+      touchCooldown = false;
+    }
+  }
+
+  window.addEventListener('pointerup', onGlobalPointerEnd, true);
+  window.addEventListener('pointercancel', onGlobalPointerEnd, true);
+
+  // وضع اليد (pan): صابع واحد يمرّر بالسكرول الطبيعي، وصابعين للزووم الحقيقي على الـ PDF
+  scroller.addEventListener('touchstart', function (e) {
+    if (!isPanMode() || !numPages) return;
+    if (e.touches.length === 2) {
+      if (e.cancelable) e.preventDefault();
+      var t1 = e.touches[0];
+      var t2 = e.touches[1];
+      var dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 8;
+      beginTransformGesture(
+        'touch',
+        (t1.clientX + t2.clientX) * 0.5,
+        (t1.clientY + t2.clientY) * 0.5,
+        dist
+      );
+    }
+  }, { passive: false });
+
+  scroller.addEventListener('touchmove', function (e) {
+    if (!gesture || gesture.source !== 'touch') return;
+    if (e.touches.length >= 2) {
+      if (e.cancelable) e.preventDefault();
+      var t1 = e.touches[0];
+      var t2 = e.touches[1];
+      var dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+      updateTransformGesture(
+        (t1.clientX + t2.clientX) * 0.5,
+        (t1.clientY + t2.clientY) * 0.5,
+        gesture.startDist > 0 ? dist / gesture.startDist : 1
+      );
+    }
+  }, { passive: false });
+
+  function onPanTouchEnd(e) {
+    if (gesture && gesture.source === 'touch' && e.touches.length < 2) {
+      commitTransformGesture();
+    }
+  }
+
+  scroller.addEventListener('touchend', onPanTouchEnd, { passive: true });
+  scroller.addEventListener('touchcancel', onPanTouchEnd, { passive: true });
+
+  // زووم تاتش باد الـ PC (pinch يرسل wheel + ctrlKey) + منع السكرول أثناء الرسم بالماوس/القلم
+  scroller.addEventListener('wheel', function (e) {
+    if (!numPages) return;
+    if (inkEngine.isDrawing()) {
+      if (e.cancelable) e.preventDefault();
+      return;
+    }
+    if (!e.ctrlKey && !e.metaKey) return;
+    if (e.cancelable) e.preventDefault();
+    if (gesture && gesture.source !== 'wheel') return;
+
+    if (!gesture) {
+      beginTransformGesture('wheel', e.clientX, e.clientY, 1);
+    }
+
+    var dy = e.deltaY;
+    if (e.deltaMode === 1) dy *= 16;
+    else if (e.deltaMode === 2) dy *= 240;
+    var clampedDelta = Math.max(-60, Math.min(60, dy));
+    var nextRatio = gesture.lastRatio * Math.exp(-clampedDelta * WHEEL_ZOOM_SENSITIVITY);
+    updateTransformGesture(e.clientX, e.clientY, nextRatio);
+
+    if (wheelCommitTimer) clearTimeout(wheelCommitTimer);
+    wheelCommitTimer = setTimeout(function () {
+      if (gesture && gesture.source === 'wheel') {
+        commitTransformGesture();
+      }
+    }, WHEEL_COMMIT_DELAY);
+  }, { passive: false });
+
+  window.addEventListener('blur', function () {
+    if (gesture) commitTransformGesture();
+    touchPts.clear();
+    touchCooldown = false;
+  });
 
   function ensureWorker() {
     if (worker) return worker;
@@ -116,6 +391,7 @@ export function createPdfViewer(opts) {
     activeRenderToken++;
     inFlightRender = false;
     renderQueue.length = 0;
+    resetGestureState();
 
     if (observer) {
       observer.disconnect();
@@ -333,7 +609,7 @@ export function createPdfViewer(opts) {
   function computeFitWidthScale() {
     var avail = Math.max(280, scroller.clientWidth - 36);
     var fit = avail / basePageSize.width;
-    return Math.max(0.4, Math.min(2.2, Math.round(fit * 100) / 100));
+    return Math.max(MIN_SCALE, Math.min(2.2, Math.round(fit * 100) / 100));
   }
 
   function buildSlots(info, myGen) {
@@ -430,25 +706,35 @@ export function createPdfViewer(opts) {
       });
   }
 
-  function setScale(nextScale) {
+  function setScale(nextScale, anchor) {
     if (!numPages) return scale;
-    var clamped = Math.max(0.4, Math.min(3.5, Math.round(nextScale * 100) / 100));
-    if (clamped === scale) return scale;
+    var clamped = Math.max(MIN_SCALE, Math.min(MAX_SCALE, Math.round(nextScale * 100) / 100));
+    if (clamped === scale) {
+      if (anchor) applyPanOnly(anchor);
+      return scale;
+    }
     var anchorPage = activePage;
     scale = clamped;
     renderedMeta.clear();
     renderQueue.length = 0;
     updateAllSlotSizes();
 
+    if (anchor && anchor.slot && anchor.slot.isConnected) {
+      var rect = anchor.slot.getBoundingClientRect();
+      scroller.scrollLeft += (rect.left + anchor.u * rect.width) - anchor.clientX;
+      scroller.scrollTop += (rect.top + anchor.v * rect.height) - anchor.clientY;
+    } else {
+      var anchorSlot = slots[anchorPage - 1];
+      if (anchorSlot) {
+        scroller.scrollTop = Math.max(0, anchorSlot.offsetTop - 16);
+      }
+    }
+
     renderedLru.slice().forEach(function (p) {
       if (!visibleSet.has(p)) evictPage(p);
     });
     visibleSet.forEach(function (p) { enqueueRender(p); });
 
-    var anchorSlot = slots[anchorPage - 1];
-    if (anchorSlot) {
-      scroller.scrollTop = Math.max(0, anchorSlot.offsetTop - 16);
-    }
     return scale;
   }
 
@@ -473,6 +759,9 @@ export function createPdfViewer(opts) {
     goToPage: goToPage,
     getActivePage: function () { return activePage; },
     getNumPages: function () { return slots.length; },
+    isGestureActive: function () {
+      return Boolean(gesture && gesture.source !== 'wheel') || touchCooldown;
+    },
     destroy: destroyCurrent
   };
 }

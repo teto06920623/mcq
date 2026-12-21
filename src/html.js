@@ -26,7 +26,7 @@ export default `
     <section id="subjects-view" class="view active">
       <div class="hero">
         <h1>اختر المادة الدراسية</h1>
-        <p>بنك أسئلة تفاعلي مع التفسير وحفظ التقدم لكل مادة بشكل مستقل</p>
+        <p>صلي علي النبي و انت معدي يا راجل 🥰💚</p>
       </div>
       <div id="subjects-grid" class="subjects-grid">
         <div class="state-card">جارٍ تحميل المواد...</div>

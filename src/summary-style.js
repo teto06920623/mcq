@@ -239,6 +239,20 @@ export default `
   cursor: grab;
 }
 
+/* In drawing modes, prevent browser-managed scrolling and zooming. */
+.pdf-scroller:not([data-tool="pan"]) {
+  touch-action: none;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+}
+
+/* In pan mode, allow single-finger scrolling and handle pinch zoom in code. */
+.pdf-scroller[data-tool="pan"] {
+  touch-action: pan-x pan-y;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+}
+
 .pdf-scroller[data-tool="eraser"] .active-layer {
   cursor: cell;
 }

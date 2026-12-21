@@ -1,6 +1,9 @@
 export default String.raw`
 import { getPageStrokes, savePageStrokes } from '/js/summary/db.js';
 
+var TOUCH_ESTABLISH_MS = 220;
+var TOUCH_ESTABLISH_PX = 20;
+
 function distToSegmentSq(px, py, ax, ay, bx, by) {
   var abx = bx - ax;
   var aby = by - ay;
@@ -53,13 +56,14 @@ export function createInkEngine(opts) {
   var scroller = opts.scroller;
   var onStatus = opts.onStatus || function () {};
   var onUndoChange = opts.onUndoChange || function () {};
+  var gestureGuard = function () { return false; };
 
   var state = {
     docId: null,
     tool: 'pen',
     color: '#111827',
     width: 3,
-    palmReject: true,
+    palmReject: false, // false = قلم + لمس (مناسب للموبايل بدون قلم)، true = قلم فقط (عزل كامل لراحة اليد)
     spacePan: false
   };
 
@@ -71,7 +75,6 @@ export function createInkEngine(opts) {
   var MAX_UNDO = 80;
 
   var activeDraw = null;
-  var activeTouchPans = new Map();
   var mousePan = null;
 
   function notifyUndo() {
@@ -213,14 +216,6 @@ export function createInkEngine(opts) {
     ctx.restore();
   }
 
-  function drawStrokeOnCtx(ctx, stroke, cssW, cssH) {
-    if (stroke.tool === 'highlighter') {
-      drawHighlighterStroke(ctx, stroke, cssW, cssH);
-    } else {
-      drawPenStroke(ctx, stroke, cssW, cssH);
-    }
-  }
-
   function redrawPage(pageNum) {
     var entry = mountedPages.get(pageNum);
     if (!entry) return;
@@ -346,6 +341,24 @@ export function createInkEngine(opts) {
     scheduleSave(entry.pageNum);
   }
 
+  function cancelTentativeTouchDraw() {
+    if (!activeDraw || activeDraw.pointerType !== 'touch') return false;
+    var ad = activeDraw;
+    activeDraw = null;
+
+    var entry = ad.entry;
+    try { entry.activeCanvas.releasePointerCapture(ad.pointerId); } catch (err) {}
+    entry.activeCtx.clearRect(0, 0, entry.cssW, entry.cssH);
+    entry.activeCanvas.classList.remove('hl-preview');
+
+    if (ad.mode === 'erase' && ad.removed.length) {
+      var list = strokesCache.get(entry.pageNum) || [];
+      strokesCache.set(entry.pageNum, list.concat(ad.removed));
+      redrawPage(entry.pageNum);
+    }
+    return true;
+  }
+
   function eraseAtEvent(entry, e) {
     var rect = entry.rect;
     var px = e.clientX - rect.left;
@@ -371,31 +384,48 @@ export function createInkEngine(opts) {
     if (state.spacePan || e.button === 1) {
       mousePan = { id: e.pointerId, x: e.clientX, y: e.clientY };
       scroller.classList.add('is-panning');
-      entry.activeCanvas.setPointerCapture(e.pointerId);
+      try { entry.activeCanvas.setPointerCapture(e.pointerId); } catch (err) {}
       e.preventDefault();
       return;
     }
 
     if (state.tool === 'pan') return;
 
-    if (e.pointerType === 'touch' && state.palmReject) {
-      activeTouchPans.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      e.preventDefault();
-      return;
+    if (e.pointerType === 'touch') {
+      // في وضع "قلم فقط": تجاهل اللمسة الواحدة بالكامل (لا ترسم ولا تسكرول)
+      if (state.palmReject) {
+        e.preventDefault();
+        return;
+      }
+      // أثناء إيماءة صابعين أو بقاء صابع بعد انتهاء الإيماءة
+      if (gestureGuard() || activeDraw) {
+        e.preventDefault();
+        return;
+      }
     }
 
     if (e.button !== 0 && e.pointerType === 'mouse') return;
 
+    if (activeDraw && activeDraw.pointerId !== e.pointerId) {
+      e.preventDefault();
+      return;
+    }
+
     e.preventDefault();
     entry.rect = entry.activeCanvas.getBoundingClientRect();
-    entry.activeCanvas.setPointerCapture(e.pointerId);
+    try { entry.activeCanvas.setPointerCapture(e.pointerId); } catch (err) {}
 
     if (state.tool === 'eraser') {
       activeDraw = {
         mode: 'erase',
         pointerId: e.pointerId,
+        pointerType: e.pointerType,
         entry: entry,
-        removed: []
+        removed: [],
+        startTime: performance.now(),
+        startX: e.clientX,
+        startY: e.clientY,
+        established: false
       };
       eraseAtEvent(entry, e);
       return;
@@ -421,11 +451,16 @@ export function createInkEngine(opts) {
     activeDraw = {
       mode: 'draw',
       pointerId: e.pointerId,
+      pointerType: e.pointerType,
       entry: entry,
       stroke: stroke,
       lastTime: e.timeStamp || performance.now(),
       drawnCount: 0,
-      rafPending: false
+      rafPending: false,
+      startTime: performance.now(),
+      startX: e.clientX,
+      startY: e.clientY,
+      established: false
     };
 
     drawActiveIncremental(entry, stroke, 1);
@@ -442,18 +477,16 @@ export function createInkEngine(opts) {
       return;
     }
 
-    if (activeTouchPans.has(e.pointerId)) {
-      var prev = activeTouchPans.get(e.pointerId);
-      scroller.scrollLeft -= (e.clientX - prev.x);
-      scroller.scrollTop -= (e.clientY - prev.y);
-      prev.x = e.clientX;
-      prev.y = e.clientY;
-      e.preventDefault();
-      return;
-    }
-
     if (!activeDraw || activeDraw.pointerId !== e.pointerId || activeDraw.entry !== entry) return;
     e.preventDefault();
+
+    if (
+      activeDraw.pointerType === 'touch' &&
+      !activeDraw.established &&
+      Math.hypot(e.clientX - activeDraw.startX, e.clientY - activeDraw.startY) >= TOUCH_ESTABLISH_PX
+    ) {
+      activeDraw.established = true;
+    }
 
     var events = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [e];
     if (!events || !events.length) events = [e];
@@ -490,15 +523,13 @@ export function createInkEngine(opts) {
 
   function onPointerUp(entry, e) {
     if (mousePan && mousePan.id === e.pointerId) {
+      try { entry.activeCanvas.releasePointerCapture(e.pointerId); } catch (err) {}
       mousePan = null;
       scroller.classList.remove('is-panning');
       return;
     }
-    if (activeTouchPans.has(e.pointerId)) {
-      activeTouchPans.delete(e.pointerId);
-      return;
-    }
     if (!activeDraw || activeDraw.pointerId !== e.pointerId) return;
+    try { entry.activeCanvas.releasePointerCapture(e.pointerId); } catch (err) {}
     commitActiveStroke();
   }
 
@@ -640,13 +671,34 @@ export function createInkEngine(opts) {
     });
   }
 
+  function isDrawing() {
+    return Boolean(activeDraw);
+  }
+
+  function isPenDrawing() {
+    return Boolean(activeDraw && activeDraw.pointerType === 'pen');
+  }
+
+  function isTouchDrawingEstablished() {
+    if (!activeDraw || activeDraw.pointerType !== 'touch') return false;
+    return Boolean(
+      activeDraw.established ||
+      (performance.now() - activeDraw.startTime > TOUCH_ESTABLISH_MS)
+    );
+  }
+
   return {
     setDoc: setDoc,
     setTool: function (t) { state.tool = t; },
     setColor: function (c) { state.color = c; },
     setWidth: function (w) { state.width = w; },
-    setPalmReject: function (v) { state.palmReject = v; },
-    setSpacePan: function (v) { state.spacePan = v; },
+    setPalmReject: function (v) { state.palmReject = Boolean(v); },
+    setSpacePan: function (v) { state.spacePan = Boolean(v); },
+    setGestureGuard: function (fn) { gestureGuard = typeof fn === 'function' ? fn : function () { return false; }; },
+    isDrawing: isDrawing,
+    isPenDrawing: isPenDrawing,
+    isTouchDrawingEstablished: isTouchDrawingEstablished,
+    cancelTentativeTouchDraw: cancelTentativeTouchDraw,
     mountPage: mountPage,
     unmountPage: unmountPage,
     undo: undo,

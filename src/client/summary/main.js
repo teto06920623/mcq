@@ -71,7 +71,7 @@ var activeCacheUrl = null;
 var viewMode = 'hub';
 var loadToken = 0;
 var activeProbeCtrl = null;
-var palmReject = true;
+var palmReject = false;
 var metaTimer = null;
 
 function hasCacheApi() {
@@ -402,6 +402,7 @@ var viewer = createPdfViewer({
   scroller: els.scroller,
   pagesEl: els.pagesEl,
   inkEngine: inkEngine,
+  onZoomChange: updateZoomLabel,
   onReady: function (info) {
     hideLoader();
     els.emptyCard.style.display = 'none';
@@ -466,6 +467,13 @@ var viewer = createPdfViewer({
   }
 });
 
+inkEngine.setGestureGuard(function () {
+  return viewer.isGestureActive();
+});
+
+selectTool('pen');
+syncPalmButton();
+
 function showEmptyState(title, desc) {
   viewer.destroy();
   setViewMode('reader');
@@ -518,6 +526,12 @@ function selectColor(color) {
 
 function updateZoomLabel(scale) {
   els.zoomVal.textContent = Math.round(scale * 100) + '%';
+}
+
+function syncPalmButton() {
+  inkEngine.setPalmReject(palmReject);
+  els.palmBtn.classList.toggle('active', palmReject);
+  els.palmBtn.textContent = palmReject ? 'قلم فقط' : 'قلم + لمس';
 }
 
 function attachCardTilt(card) {
@@ -994,9 +1008,7 @@ els.strokeWidth.addEventListener('input', function () {
 
 els.palmBtn.addEventListener('click', function () {
   palmReject = !palmReject;
-  inkEngine.setPalmReject(palmReject);
-  els.palmBtn.classList.toggle('active', palmReject);
-  els.palmBtn.textContent = palmReject ? 'قلم فقط' : 'قلم + لمس';
+  syncPalmButton();
 });
 
 els.undoBtn.addEventListener('click', function () { inkEngine.undo(); });

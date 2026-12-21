@@ -28,7 +28,7 @@ import datastructures from './questions/datastructures.js';
 // import logicdesign from './questions/logicdesign.js';
 // import operatingsystems from './questions/operatingsystems.js';
 // import probabilityandstatistics from './questions/probabilityandstatistics.js';
-// import advancedcalculus from './questions/advancedcalculus.js';
+import advancedcalculus from './questions/advancedcalculus.js';
 
 const SUBJECTS = [
   {
@@ -74,7 +74,7 @@ const SUBJECTS = [
     subtitle: 'التفاضل والتكامل المتقدم',
     summaryUrl: 'https://drive.google.com/file/d/1_f7koQe4YNmDMK51HXgXcvv8r69lW75n/view?usp=drive_link',  // رابط Google Drive لملف الملخص المجمّع
     lecturesUrl: 'https://drive.google.com/file/d/1ggB1fjXHqG4t5rnAnQYjjW2_w6Nbv6G6/view?usp=sharing', // رابط Google Drive لملف المحاضرات
-    questions: [],   // لاحقاً: Array.isArray(advancedcalculus) ? advancedcalculus : []
+    questions: Array.isArray(advancedcalculus) ? advancedcalculus : [],
   },
   {
     id: 'communication',
