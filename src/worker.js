@@ -27,7 +27,7 @@ import datastructures from './questions/datastructures.js';
 // الملفات التالية حجمها 0 بايت حالياً؛ فعّل الاستيراد بعد وضع export default [...]; داخل كل ملف
 // import logicdesign from './questions/logicdesign.js';
 // import operatingsystems from './questions/operatingsystems.js';
-// import probabilityandstatistics from './questions/probabilityandstatistics.js';
+import probabilityandstatistics from './questions/probabilityandstatistics.js';
 import advancedcalculus from './questions/advancedcalculus.js';
 
 const SUBJECTS = [
@@ -38,7 +38,7 @@ const SUBJECTS = [
     subtitle: 'الاحتمالات والإحصاء',
     summaryUrl: '',  // رابط Google Drive للملخص
     lecturesUrl: '', // رابط Google Drive للمحاضرات
-    questions: [],   // لاحقاً: Array.isArray(probabilityandstatistics) ? probabilityandstatistics : []
+    questions: Array.isArray(probabilityandstatistics) ? probabilityandstatistics : []
   },
   {
     id: 'os',
